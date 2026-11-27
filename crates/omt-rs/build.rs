@@ -9,6 +9,11 @@
 //! | x86_64 / x86      | vmxcodec + vmxcodec_x86, plus    | AVX2 confined to its own unit;  |
 //! |                   | vmxcodec_avx2 in its own archive | libvmx picks it at runtime      |
 //!
+//! On non-MSVC x86, `vmx_cpu.h` is force-included: it replaces libvmx's
+//! `__builtin_cpu_supports` (which needs compiler-rt's `__cpu_model`, and
+//! that can't be linked into an x86_64 Android shared library) with the same
+//! check done with CPUID, so OMT also builds for x86_64 Android emulators.
+//!
 //! libvmx dispatches to its AVX2 code with `__cpuidex` at runtime, so AVX2 must
 //! stay confined to `vmxcodec_avx2.cpp` (as upstream's `VMXCodec.vcxproj`
 //! does); widening it to every unit would emit AVX2 into code that runs on CPUs
@@ -25,6 +30,8 @@ fn main() {
     let src = vmx_src();
     println!("cargo:rerun-if-changed={}", src.display());
     println!("cargo:rerun-if-env-changed=CXX");
+    let cpu_h = PathBuf::from(env("CARGO_MANIFEST_DIR")).join("vmx_cpu.h");
+    println!("cargo:rerun-if-changed={}", cpu_h.display());
 
     let target_os = env("CARGO_CFG_TARGET_OS");
     let arch = env("CARGO_CFG_TARGET_ARCH");
@@ -52,6 +59,7 @@ fn main() {
             // newer clang is lenient, which hid this). Upstream's own scripts
             // pass -mlzcnt -mbmi for every unit.
             core.flag("-mavx").flag("-mlzcnt").flag("-mbmi");
+            core.flag("-include").flag(cpu_h.to_str().expect("UTF-8 path"));
         }
     }
     core.compile("vmx");
