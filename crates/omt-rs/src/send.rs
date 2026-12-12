@@ -61,7 +61,8 @@ pub struct SenderConfig {
     /// VMX bitrate/fidelity tier. Never changes the resolution.
     pub profile: VmxProfile,
     pub color_space: VmxColorSpace,
-    /// Publish an mDNS record so receivers can find the sender by name.
+    /// Publish an mDNS record so receivers can find the sender by name
+    /// (never on loopback).
     pub advertise: bool,
     /// The address to listen on. `None` (the default) binds the preferred
     /// interface (see [`crate::net`]), or every interface when none is set;
@@ -230,7 +231,9 @@ impl Sender {
         let listener = TcpListener::bind((bind, want)).or_else(|_| TcpListener::bind((bind, 0)))?;
         let port = listener.local_addr().map(|a| a.port()).unwrap_or(want);
         listener.set_nonblocking(true)?;
-        let advertiser = if config.advertise {
+        // A sender on loopback can't be reached from elsewhere, and mDNS
+        // would open its sockets on every interface: it isn't advertised.
+        let advertiser = if config.advertise && !bind.is_loopback() {
             Advertiser::new(&config.name, port)
         } else {
             None
