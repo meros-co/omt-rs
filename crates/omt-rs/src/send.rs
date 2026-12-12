@@ -63,6 +63,10 @@ pub struct SenderConfig {
     pub color_space: VmxColorSpace,
     /// Publish an mDNS record so receivers can find the sender by name.
     pub advertise: bool,
+    /// The address to listen on. `None` (the default) binds the preferred
+    /// interface (see [`crate::net`]), or every interface when none is set;
+    /// `Some(127.0.0.1)` keeps the sender on this machine, as tests do.
+    pub bind: Option<std::net::Ipv4Addr>,
 }
 
 impl SenderConfig {
@@ -76,6 +80,7 @@ impl SenderConfig {
             profile: VmxProfile::OmtSq,
             color_space: VmxColorSpace::Bt709,
             advertise: true,
+            bind: None,
         }
     }
 }
@@ -221,7 +226,7 @@ impl Sender {
         } else {
             config.port
         };
-        let bind = crate::net::bind_ip();
+        let bind = config.bind.unwrap_or_else(crate::net::bind_ip);
         let listener = TcpListener::bind((bind, want)).or_else(|_| TcpListener::bind((bind, 0)))?;
         let port = listener.local_addr().map(|a| a.port()).unwrap_or(want);
         listener.set_nonblocking(true)?;
