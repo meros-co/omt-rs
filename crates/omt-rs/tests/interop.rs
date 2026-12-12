@@ -188,6 +188,7 @@ fn our_sender_to_their_receiver(lib: &LibOmt) {
 
     let mut config = SenderConfig::new("omt-rs interop", W, H, (30, 1));
     config.advertise = false;
+    config.bind = Some(std::net::Ipv4Addr::LOCALHOST);
     let mut tx = Sender::new(config).expect("sender");
     let address = CString::new(format!("omt://127.0.0.1:{}", tx.port())).unwrap();
     let rx = unsafe {
@@ -414,6 +415,7 @@ fn tally_and_info_with_their_receiver(lib: &LibOmt) {
 
     let mut config = SenderConfig::new("omt-rs tally", W, H, (30, 1));
     config.advertise = false;
+    config.bind = Some(std::net::Ipv4Addr::LOCALHOST);
     let mut tx = Sender::new(config).expect("sender");
     let info = SenderInfo {
         product_name: "Example".into(),

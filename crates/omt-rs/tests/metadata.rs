@@ -12,6 +12,7 @@ const H: i32 = 90;
 fn sender(name: &str) -> Sender {
     let mut config = SenderConfig::new(name, W, H, (30, 1));
     config.advertise = false;
+    config.bind = Some(std::net::Ipv4Addr::LOCALHOST);
     Sender::new(config).expect("sender")
 }
 

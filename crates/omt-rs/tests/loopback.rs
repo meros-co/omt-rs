@@ -14,6 +14,7 @@ const H: i32 = 180;
 fn sender(name: &str) -> Sender {
     let mut config = SenderConfig::new(name, W, H, (30, 1));
     config.advertise = false;
+    config.bind = Some(std::net::Ipv4Addr::LOCALHOST);
     Sender::new(config).expect("sender")
 }
 
@@ -417,6 +418,7 @@ fn discovery_finds_an_advertised_sender() {
 fn the_video_format_can_be_set_late_and_changed() {
     let mut config = SenderConfig::new("loopback-late", 0, 0, (30, 1));
     config.advertise = false;
+    config.bind = Some(std::net::Ipv4Addr::LOCALHOST);
     let mut tx = Sender::new(config).expect("a 0x0 sender is allowed");
     let mut rx = connect(
         &tx,
