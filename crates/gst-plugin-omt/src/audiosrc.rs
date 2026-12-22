@@ -222,14 +222,7 @@ mod imp {
                 match frame {
                     Ok(Frame::Audio(a)) if a.header.samples_per_channel > 0 => break a,
                     Ok(_) => continue,
-                    Err(omt::Error::Io(e))
-                        if matches!(
-                            e.kind(),
-                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                        ) =>
-                    {
-                        continue;
-                    }
+                    Err(e) if e.is_timeout() => continue,
                     Err(e) => {
                         gst::element_imp_error!(
                             self,

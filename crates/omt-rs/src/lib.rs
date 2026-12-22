@@ -45,6 +45,19 @@ pub enum Error {
     Disconnected(String),
 }
 
+impl Error {
+    /// Whether this is a read that ran out of time
+    /// ([`BlockingReceiver::set_read_timeout`]) rather than a failure: the
+    /// connection is fine and reading can go on.
+    pub fn is_timeout(&self) -> bool {
+        // Windows reports TimedOut, Unix WouldBlock.
+        matches!(self, Self::Io(e) if matches!(
+            e.kind(),
+            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+        ))
+    }
+}
+
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {

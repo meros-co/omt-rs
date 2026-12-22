@@ -233,14 +233,7 @@ mod imp {
                 match frame {
                     Ok(Frame::Video(v)) => break v,
                     Ok(_) => continue,
-                    Err(omt::Error::Io(e))
-                        if matches!(
-                            e.kind(),
-                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                        ) =>
-                    {
-                        continue;
-                    }
+                    Err(e) if e.is_timeout() => continue,
                     Err(omt::Error::Disconnected(reason)) => {
                         gst::element_imp_error!(
                             self,
