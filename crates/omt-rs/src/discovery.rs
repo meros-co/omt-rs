@@ -76,14 +76,29 @@ fn name_of(full: &str) -> String {
         .replace("\\.", ".")
 }
 
+/// An mDNS daemon on the chosen interface (see [`crate::net`]).
+fn mdns() -> Result<ServiceDaemon, String> {
+    let daemon = ServiceDaemon::new().map_err(|e| format!("mDNS: {e}"))?;
+    crate::net::restrict_mdns(&daemon);
+    Ok(daemon)
+}
+
+/// Starts browsing for OMT sources. The caller shuts the daemon down.
+fn browse() -> Result<(ServiceDaemon, mdns_sd::Receiver<ServiceEvent>), String> {
+    let daemon = mdns()?;
+    match daemon.browse(SERVICE_TYPE) {
+        Ok(rx) => Ok((daemon, rx)),
+        Err(e) => {
+            let _ = daemon.shutdown();
+            Err(format!("mDNS browse: {e}"))
+        }
+    }
+}
+
 /// Browses for OMT sources on the LAN, returning their names (sorted, unique).
 /// Blocks up to `timeout_ms`.
 pub fn discover(timeout_ms: u64) -> Vec<String> {
-    let Ok(daemon) = ServiceDaemon::new() else {
-        return Vec::new();
-    };
-    crate::net::restrict_mdns(&daemon);
-    let Ok(rx) = daemon.browse(SERVICE_TYPE) else {
+    let Ok((daemon, rx)) = browse() else {
         return Vec::new();
     };
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
@@ -125,9 +140,7 @@ const SETTLE: Duration = Duration::from_millis(1500);
 /// source appears or goes away. The first call comes after a short settle,
 /// even with no sources.
 pub fn watch(on_change: impl Fn(Vec<String>) + Send + 'static) -> Result<Watch, String> {
-    let daemon = ServiceDaemon::new().map_err(|e| format!("mDNS: {e}"))?;
-    crate::net::restrict_mdns(&daemon);
-    let rx = daemon.browse(SERVICE_TYPE).map_err(|e| format!("mDNS browse: {e}"))?;
+    let (daemon, rx) = browse()?;
     let stop = Arc::new(AtomicBool::new(false));
     let flag = stop.clone();
     let thread = std::thread::Builder::new()
@@ -161,9 +174,7 @@ pub fn watch(on_change: impl Fn(Vec<String>) + Send + 'static) -> Result<Watch, 
 /// Resolves an OMT source name to a `host:port` string. Blocks up to
 /// `timeout_ms`. Returns the first usable address.
 pub fn resolve(name: &str, timeout_ms: u64) -> Option<String> {
-    let daemon = ServiceDaemon::new().ok()?;
-    crate::net::restrict_mdns(&daemon);
-    let rx = daemon.browse(SERVICE_TYPE).ok()?;
+    let (daemon, rx) = browse().ok()?;
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
     // Prefer a routable IPv4 address. mdns-sd returns an unordered address set
     // that often includes link-local IPv6 (fe80::…) — which can't be dialed
@@ -218,8 +229,7 @@ impl Advertiser {
     /// Publishing the bare `name` makes the source invisible to every libomt
     /// receiver, which is to say to every other OMT application.
     pub fn new(name: &str, port: u16) -> Option<Self> {
-        let daemon = ServiceDaemon::new().ok()?;
-        crate::net::restrict_mdns(&daemon);
+        let daemon = mdns().ok()?;
         // A synthetic, unique host name; the actual A records are filled in by
         // enable_addr_auto() from the live interfaces.
         let prefix = HOST_PREFIX
