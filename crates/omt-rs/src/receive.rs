@@ -121,8 +121,9 @@ pub fn metadata_frame(xml: &str) -> Vec<u8> {
     out
 }
 
-/// Parses a frame body. `Ok(None)` for a frame to skip (a truncated audio
-/// frame, which some senders emit as a keep-alive).
+/// Parses a frame body. `Ok(None)` for a frame to skip: a truncated audio
+/// frame, which some senders emit as a keep-alive, or a video frame with no
+/// picture (no size or no data), which no decoder can take.
 fn parse(header: &FrameHeader, body: Vec<u8>) -> Result<Option<Frame>, Error> {
     let meta_len = header.metadata_length as usize;
     match header.frame_type {
@@ -133,6 +134,9 @@ fn parse(header: &FrameHeader, body: Vec<u8>) -> Result<Option<Frame>, Error> {
             let video = VideoHeader::from_bytes(body[..VideoHeader::SIZE].try_into().unwrap());
             let body = Bytes::from(body);
             let data_end = body.len() - meta_len;
+            if video.width <= 0 || video.height <= 0 || data_end == VideoHeader::SIZE {
+                return Ok(None);
+            }
             Ok(Some(Frame::Video(VideoFrame {
                 header: video,
                 timestamp: header.timestamp,
@@ -541,6 +545,45 @@ mod tests {
                 r#"<OMTSettings Quality="Low" />"#
             ]
         );
+    }
+
+    #[test]
+    fn a_video_frame_without_a_picture_is_skipped() {
+        let read = |width, height, data: &[u8]| {
+            let video = VideoHeader {
+                codec: *b"VMX1",
+                width,
+                height,
+                frame_rate_n: 30,
+                frame_rate_d: 1,
+                aspect_ratio: 16.0 / 9.0,
+                flags: 0,
+                color_space: 709,
+            };
+            let metadata = b"<M />";
+            let header = FrameHeader {
+                version: 1,
+                frame_type: FrameType::Video,
+                timestamp: 0,
+                metadata_length: metadata.len() as u16,
+                data_length: (VideoHeader::SIZE + data.len() + metadata.len()) as i32,
+            };
+            let mut reader = FrameReader::default();
+            reader.partial = [&header.to_bytes(), &video.to_bytes()[..], data, metadata].concat();
+            match reader.step().unwrap() {
+                Step::Frame(Frame::Video(v)) => Some(v.data.to_vec()),
+                Step::Frame(other) => panic!("{other:?}"),
+                // Skipped: the reader wants the next header.
+                Step::Read(want) => {
+                    assert_eq!((want, reader.partial.len()), (FrameHeader::SIZE, 0));
+                    None
+                }
+            }
+        };
+        assert_eq!(read(320, 180, &[1, 2]), Some(vec![1, 2]));
+        assert_eq!(read(0, 180, &[1, 2]), None);
+        assert_eq!(read(320, 0, &[1, 2]), None);
+        assert_eq!(read(320, 180, &[]), None);
     }
 
     #[test]
