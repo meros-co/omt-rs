@@ -231,6 +231,53 @@ impl Learned {
     }
 }
 
+/// Assembles frames from a sender's byte stream, for both receivers.
+///
+/// A read timeout, or an async read that is dropped, can land part way
+/// through a frame. Keeping what arrived lets the next read carry on instead
+/// of losing those bytes and misreading every frame after them.
+#[derive(Default)]
+struct FrameReader {
+    /// Bytes of a frame read so far.
+    partial: Vec<u8>,
+    learned: Learned,
+}
+
+/// What a [`FrameReader`] needs or has.
+enum Step {
+    /// Read until `partial` holds this many bytes, then ask again.
+    Read(usize),
+    Frame(Frame),
+}
+
+impl FrameReader {
+    fn step(&mut self) -> Result<Step, Error> {
+        loop {
+            // Header first, then the body its length announces.
+            if self.partial.len() < FrameHeader::SIZE {
+                return Ok(Step::Read(FrameHeader::SIZE));
+            }
+            let header =
+                FrameHeader::from_bytes(self.partial[..FrameHeader::SIZE].try_into().unwrap())?;
+            let total = FrameHeader::SIZE + body_len(&header)?;
+            if self.partial.len() < total {
+                return Ok(Step::Read(total));
+            }
+            let body = self.partial.split_off(FrameHeader::SIZE);
+            self.partial.clear();
+            if let Some(frame) = parse(&header, body)? {
+                self.learned.note(&header, &frame);
+                return Ok(Step::Frame(frame));
+            }
+        }
+    }
+}
+
+/// The error for a sender that closed its end.
+fn closed() -> Error {
+    Error::Disconnected("connection closed".into())
+}
+
 // ───────────────────────────── blocking ─────────────────────────────
 
 /// Sends metadata (tally, custom XML) on a [`BlockingReceiver`]'s connection
@@ -269,11 +316,7 @@ impl ReceiverControl {
 pub struct BlockingReceiver {
     stream: std::net::TcpStream,
     target: String,
-    learned: Learned,
-    /// Bytes of a frame read so far. A read timeout can land part way through
-    /// a frame; keeping what arrived lets the next call carry on instead of
-    /// losing those bytes and misreading every frame after them.
-    partial: Vec<u8>,
+    reader: FrameReader,
 }
 
 impl BlockingReceiver {
@@ -296,8 +339,7 @@ impl BlockingReceiver {
         Ok(Self {
             stream,
             target: addr,
-            learned: Learned::default(),
-            partial: Vec::new(),
+            reader: FrameReader::default(),
         })
     }
 
@@ -309,19 +351,19 @@ impl BlockingReceiver {
     }
 
     pub fn statistics(&self) -> ReceiverStats {
-        self.learned.stats
+        self.reader.learned.stats
     }
 
     /// What the sender says about itself (its `OMTInfo`), once received.
     /// libomt senders send it on connect when they have it set.
     pub fn sender_info(&self) -> Option<&SenderInfo> {
-        self.learned.sender_info.as_ref()
+        self.reader.learned.sender_info.as_ref()
     }
 
     /// The combined tally of all of the sender's receivers, as the sender
     /// last reported it (needs `metadata: true` to see changes).
     pub fn sender_tally(&self) -> Tally {
-        self.learned.sender_tally
+        self.reader.learned.sender_tally
     }
 
     /// The resolved `host:port`.
@@ -331,8 +373,9 @@ impl BlockingReceiver {
 
     /// Bounds how long [`next_frame`](Self::next_frame) waits; `None` waits
     /// forever. A timeout surfaces as `Error::Io` with kind `WouldBlock` or
-    /// `TimedOut`, and is safe even part way through a frame: the bytes read
-    /// so far are kept and the next call continues from them.
+    /// `TimedOut` ([`Error::is_timeout`]), and is safe even part way through a
+    /// frame: the bytes read so far are kept and the next call continues from
+    /// them.
     pub fn set_read_timeout(&self, timeout: Option<std::time::Duration>) -> Result<(), Error> {
         Ok(self.stream.set_read_timeout(timeout)?)
     }
@@ -340,42 +383,32 @@ impl BlockingReceiver {
     /// The next frame. `Error::Disconnected` when the sender goes away.
     pub fn next_frame(&mut self) -> Result<Frame, Error> {
         loop {
-            // Header first, then the body its length announces.
-            self.fill(FrameHeader::SIZE)?;
-            let header =
-                FrameHeader::from_bytes(self.partial[..FrameHeader::SIZE].try_into().unwrap())?;
-            let total = FrameHeader::SIZE + body_len(&header)?;
-            self.fill(total)?;
-            let body = self.partial.split_off(FrameHeader::SIZE);
-            self.partial.clear();
-            if let Some(frame) = parse(&header, body)? {
-                self.learned.note(&header, &frame);
-                return Ok(frame);
+            match self.reader.step()? {
+                Step::Frame(frame) => return Ok(frame),
+                Step::Read(want) => self.fill(want)?,
             }
         }
     }
 
-    /// Reads until `partial` holds at least `want` bytes. On a timeout the
-    /// bytes so far stay in `partial` for the next call.
+    /// Reads until the frame so far holds at least `want` bytes. On a timeout
+    /// what arrived is kept for the next call.
     fn fill(&mut self, want: usize) -> Result<(), Error> {
         use std::io::Read;
-        while self.partial.len() < want {
-            let have = self.partial.len();
-            self.partial.resize(want, 0);
-            match self.stream.read(&mut self.partial[have..]) {
-                Ok(0) => {
-                    self.partial.truncate(have);
-                    return Err(Error::Disconnected("connection closed".into()));
-                }
-                Ok(n) => self.partial.truncate(have + n),
+        let partial = &mut self.reader.partial;
+        while partial.len() < want {
+            let have = partial.len();
+            partial.resize(want, 0);
+            let read = self.stream.read(&mut partial[have..]);
+            partial.truncate(have + *read.as_ref().unwrap_or(&0));
+            match read {
+                Ok(0) => return Err(closed()),
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(e) => {
-                    self.partial.truncate(have);
-                    return Err(match e.kind() {
-                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut => {
-                            Error::Io(e)
-                        }
-                        std::io::ErrorKind::Interrupted => continue,
-                        _ => Error::Disconnected(e.to_string()),
+                    let e = Error::Io(e);
+                    return Err(match e.is_timeout() {
+                        true => e,
+                        false => Error::Disconnected(e.to_string()),
                     });
                 }
             }
@@ -403,7 +436,7 @@ impl BlockingReceiver {
 pub struct Receiver {
     stream: tokio::net::TcpStream,
     target: String,
-    learned: Learned,
+    reader: FrameReader,
 }
 
 #[cfg(feature = "tokio")]
@@ -430,7 +463,7 @@ impl Receiver {
         Ok(Self {
             stream,
             target: addr,
-            learned: Learned::default(),
+            reader: FrameReader::default(),
         })
     }
 
@@ -449,31 +482,39 @@ impl Receiver {
     }
 
     pub fn statistics(&self) -> ReceiverStats {
-        self.learned.stats
+        self.reader.learned.stats
     }
 
     pub fn sender_info(&self) -> Option<&SenderInfo> {
-        self.learned.sender_info.as_ref()
+        self.reader.learned.sender_info.as_ref()
     }
 
     pub fn sender_tally(&self) -> Tally {
-        self.learned.sender_tally
+        self.reader.learned.sender_tally
     }
 
     /// The next frame. `Error::Disconnected` when the sender goes away.
+    ///
+    /// Safe to cancel, as `tokio::time::timeout` or `select!` do: the bytes
+    /// read so far are kept and the next call continues from them.
     pub async fn next_frame(&mut self) -> Result<Frame, Error> {
+        use bytes::BufMut;
         use tokio::io::AsyncReadExt;
         loop {
-            let mut buf = [0u8; FrameHeader::SIZE];
-            if let Err(e) = self.stream.read_exact(&mut buf).await {
-                return Err(Error::Disconnected(e.to_string()));
-            }
-            let header = FrameHeader::from_bytes(&buf)?;
-            let mut body = vec![0u8; body_len(&header)?];
-            self.stream.read_exact(&mut body).await?;
-            if let Some(frame) = parse(&header, body)? {
-                self.learned.note(&header, &frame);
-                return Ok(frame);
+            let want = match self.reader.step()? {
+                Step::Frame(frame) => return Ok(frame),
+                Step::Read(want) => want,
+            };
+            let partial = &mut self.reader.partial;
+            while partial.len() < want {
+                let missing = want - partial.len();
+                partial.reserve(missing);
+                match self.stream.read_buf(&mut partial.limit(missing)).await {
+                    Ok(0) => return Err(closed()),
+                    Ok(_) => {}
+                    // (No read timeout here: a timed-out socket is a lost one.)
+                    Err(e) => return Err(Error::Disconnected(e.to_string())),
+                }
             }
         }
     }

@@ -492,6 +492,93 @@ fn a_timeout_part_way_through_a_frame_loses_nothing() {
     server.join().unwrap();
 }
 
+/// A server that sends each piece of `pieces` after its pause, then closes.
+#[cfg(feature = "tokio")]
+fn send_in_pieces(pieces: Vec<(u64, Vec<u8>)>) -> (String, std::thread::JoinHandle<()>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap().to_string();
+    let server = std::thread::spawn(move || {
+        let (mut s, _) = listener.accept().unwrap();
+        for (pause_ms, bytes) in pieces {
+            std::thread::sleep(Duration::from_millis(pause_ms));
+            s.write_all(&bytes).unwrap();
+        }
+        // Closing with the receiver's subscriptions unread would reset the
+        // connection and could lose what was just sent.
+        s.shutdown(std::net::Shutdown::Write).unwrap();
+        let _ = s.read_to_end(&mut Vec::new());
+    });
+    (address, server)
+}
+
+/// The async receiver keeps its place too when a wait for the next frame is
+/// given up part way through one.
+#[cfg(feature = "tokio")]
+#[tokio::test]
+async fn an_async_wait_given_up_part_way_through_a_frame_loses_nothing() {
+    let first = omt::receive::metadata_frame("<First />");
+    let second = omt::receive::metadata_frame("<Second />");
+    // Pauses mid-header and mid-body, each longer than the wait below.
+    let (address, server) = send_in_pieces(vec![
+        (0, first[..8].to_vec()),
+        (250, first[8..20].to_vec()),
+        (250, [&first[20..], &second[..]].concat()),
+    ]);
+    let mut rx = omt::Receiver::connect(&address, ReceiverOptions::default()).await.unwrap();
+    let (mut got, mut given_up) = (Vec::new(), 0);
+    while got.len() < 2 && given_up < 100 {
+        match tokio::time::timeout(Duration::from_millis(50), rx.next_frame()).await {
+            Ok(Ok(Frame::Metadata { xml, .. })) => got.push(xml),
+            Ok(other) => panic!("unexpected {other:?}"),
+            Err(_) => given_up += 1,
+        }
+    }
+    assert_eq!(got, ["<First />", "<Second />"]);
+    assert!(given_up >= 2, "the waits never ended part way through a frame");
+    drop(rx);
+    server.join().unwrap();
+}
+
+/// A sender lost part way through a frame is a disconnect in both receivers,
+/// whether it stops in the header or in the body.
+#[cfg(feature = "tokio")]
+#[tokio::test]
+async fn a_connection_lost_part_way_through_a_frame_is_a_disconnect() {
+    let frame = omt::receive::metadata_frame("<First />");
+    for cut in [8, 20] {
+        let (address, server) = send_in_pieces(vec![(0, frame[..cut].to_vec())]);
+        let mut rx = omt::Receiver::connect(&address, ReceiverOptions::default()).await.unwrap();
+        let e = rx.next_frame().await.unwrap_err();
+        assert!(matches!(e, omt::Error::Disconnected(_)), "async, cut at {cut}: {e:?}");
+        assert!(!e.is_timeout());
+        drop(rx);
+        server.join().unwrap();
+
+        let (address, server) = send_in_pieces(vec![(0, frame[..cut].to_vec())]);
+        let mut rx = BlockingReceiver::connect(&address, ReceiverOptions::default()).unwrap();
+        let e = rx.next_frame().unwrap_err();
+        assert!(matches!(e, omt::Error::Disconnected(_)), "blocking, cut at {cut}: {e:?}");
+        drop(rx);
+        server.join().unwrap();
+    }
+}
+
+/// A read timeout says so on every system, and nothing else does.
+#[test]
+fn a_read_timeout_is_told_from_a_failure() {
+    let tx = sender("loopback-timeout");
+    let mut rx = connect(&tx, ReceiverOptions::default());
+    // (Past any metadata the sender greets a receiver with.)
+    let mut error = || std::iter::from_fn(|| Some(rx.next_frame())).find_map(Result::err).unwrap();
+    let e = error();
+    assert!(e.is_timeout(), "{e:?}");
+    drop(tx);
+    let e = error();
+    assert!(!e.is_timeout(), "{e:?}");
+    assert!(!omt::Error::Protocol("TimedOut".into()).is_timeout());
+}
+
 /// A watch reports an advertised sender, then its removal. Opt-in like the
 /// test above:
 ///
