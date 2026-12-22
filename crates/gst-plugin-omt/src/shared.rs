@@ -46,21 +46,23 @@ pub enum Quality {
 }
 
 impl Quality {
-    pub fn profile(self) -> omt::vmx::VmxProfile {
+    /// The library's tier this property value stands for.
+    fn tier(self) -> omt::Quality {
         match self {
-            Self::Low => omt::vmx::VmxProfile::OmtLq,
-            Self::Standard => omt::vmx::VmxProfile::OmtSq,
-            Self::High => omt::vmx::VmxProfile::OmtHq,
+            Self::Low => omt::Quality::Low,
+            Self::Standard => omt::Quality::Medium,
+            Self::High => omt::Quality::High,
         }
     }
 
-    /// The matching "suggested quality" a receiver asks a sender for.
-    pub fn request(self) -> Option<omt::receive::Quality> {
-        match self {
-            Self::Low => Some(omt::receive::Quality::Low),
-            Self::Standard => None,
-            Self::High => Some(omt::receive::Quality::High),
-        }
+    pub fn profile(self) -> omt::vmx::VmxProfile {
+        self.tier().profile()
+    }
+
+    /// The matching "suggested quality" a receiver asks a sender for; the
+    /// standard tier leaves it to the sender.
+    pub fn request(self) -> Option<omt::Quality> {
+        (self != Self::Standard).then(|| self.tier())
     }
 }
 

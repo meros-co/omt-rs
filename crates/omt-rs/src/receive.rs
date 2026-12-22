@@ -11,24 +11,7 @@ use crate::Error;
 use crate::metadata::{SenderInfo, Tally};
 use crate::protocol::{AudioHeader, FrameHeader, FrameType, VideoHeader, commands};
 
-/// Sender-side quality to request ("Suggested Quality"). The sender lowers its
-/// bitrate at full resolution; it never changes the picture size.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Quality {
-    Low,
-    Medium,
-    High,
-}
-
-impl Quality {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Low => "Low",
-            Self::Medium => "Medium",
-            Self::High => "High",
-        }
-    }
-}
+pub use crate::quality::Quality;
 
 #[derive(Debug, Clone, Copy)]
 pub struct ReceiverOptions {
@@ -38,7 +21,10 @@ pub struct ReceiverOptions {
     /// when any receiver's tally changes, and any custom metadata. libomt's
     /// receiver subscribes on one of its two connections.
     pub metadata: bool,
-    /// Ask the sender for this quality; `None` keeps the sender's default.
+    /// Ask the sender for this quality; `None` keeps the sender's default. It
+    /// is a request: libomt's senders may follow it, while this crate's
+    /// [`Sender`](crate::Sender) ignores it and keeps encoding at its
+    /// configured profile.
     pub quality: Option<Quality>,
 }
 

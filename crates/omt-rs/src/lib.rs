@@ -22,12 +22,14 @@ pub mod discovery;
 pub mod metadata;
 pub mod net;
 pub mod protocol;
+mod quality;
 pub mod receive;
 pub mod send;
 pub mod sync;
 pub mod vmx;
 
 pub use metadata::{SenderInfo, Tally};
+pub use quality::Quality;
 #[cfg(feature = "tokio")]
 pub use receive::Receiver;
 pub use receive::{BlockingReceiver, Frame, ReceiverControl, ReceiverOptions, ReceiverStats};

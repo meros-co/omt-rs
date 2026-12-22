@@ -48,11 +48,17 @@ loop {
             let mut uyvy = vec![0; DecodeFormat::Uyvy.frame_size(w, h)];
             decoder.decode(&v.data, w, h, DecodeFormat::Uyvy, &mut uyvy, w * 2)?;
         }
-        Frame::Audio(a) => { /* a.planar: f32, planar */ }
+        // a.planar: f32, planar; omt::audio::interleave reorders it
+        Frame::Audio(a) => {}
         Frame::Metadata { .. } => {}
     }
 }
 ```
+
+`omt::Quality` names the three VMX bitrate tiers: `SenderConfig::profile` takes
+one (`Quality::High.profile()`), and `ReceiverOptions::quality` asks a sender
+for one. A request is only that: libomt's senders may follow it, but this library's
+`Sender` ignores it and keeps its configured profile.
 
 Discover: `omt::discovery::discover(timeout_ms)` lists `MACHINE (Name)`
 sources once; `omt::discovery::watch(|names| …)` keeps browsing and reports

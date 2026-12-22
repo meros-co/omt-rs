@@ -58,7 +58,9 @@ pub struct SenderConfig {
     pub height: i32,
     /// Frame rate as numerator / denominator.
     pub frame_rate: (i32, i32),
-    /// VMX bitrate/fidelity tier. Never changes the resolution.
+    /// VMX bitrate/fidelity tier ([`Quality::profile`](crate::Quality::profile)).
+    /// Never changes the resolution, and stays as set here: a receiver's
+    /// quality request (`OMTSettings`) is ignored.
     pub profile: VmxProfile,
     pub color_space: VmxColorSpace,
     /// Publish an mDNS record so receivers can find the sender by name
