@@ -4,6 +4,7 @@
 //! * [`receive::Receiver`] (tokio) / [`receive::BlockingReceiver`] - connect to
 //!   a sender by name or address and read frames.
 //! * [`discovery`] - find senders on the LAN (mDNS `_omt._tcp`) and advertise.
+//! * [`audio`] - OMT's planar audio to and from interleaved.
 //! * [`vmx`] - the VMX video codec (vendored libvmx, MIT).
 //! * [`metadata`] - tally and sender information, as libomt writes them.
 //! * [`protocol`] - the wire format.
@@ -16,6 +17,7 @@
 //!
 //! Timestamps are OMT ticks: 100 ns units ([`protocol::TICKS_PER_SECOND`]).
 
+pub mod audio;
 pub mod discovery;
 pub mod metadata;
 pub mod net;

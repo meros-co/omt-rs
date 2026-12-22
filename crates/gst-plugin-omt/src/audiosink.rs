@@ -150,12 +150,7 @@ mod imp {
                     .chunks_exact(4)
                     .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]))
                     .collect();
-                let spc = samples.len() / channels.max(1);
-                for c in 0..channels {
-                    state
-                        .planar
-                        .extend((0..spc).map(|i| samples[i * channels + c]));
-                }
+                omt::audio::planarize(&samples, channels, |s| s, &mut state.planar);
             }
             let ts = running_ticks(&*self.obj(), buffer);
             state

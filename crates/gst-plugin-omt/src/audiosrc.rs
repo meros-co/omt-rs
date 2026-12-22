@@ -272,15 +272,9 @@ mod imp {
                 // Uncorrected: interleave as received, fixed-offset timestamps.
                 let ch = channels as usize;
                 let spc = audio.planar.len() / ch;
-                let mut interleaved = vec![0f32; spc * ch];
-                for i in 0..spc {
-                    for c in 0..ch {
-                        interleaved[i * ch + c] = audio.planar[c * spc + i];
-                    }
-                }
                 omt::sync::ResampledAudio {
                     pts_ns: shared.running_time(audio.timestamp, arrival).nseconds() as i64,
-                    interleaved,
+                    interleaved: omt::audio::interleave(&audio.planar, ch, spc, |s| s),
                     frames: spc,
                     discont: false,
                 }
