@@ -5,7 +5,7 @@
         powershell -ExecutionPolicy Bypass -File scripts\build-libomt.ps1 [-Out dir]
         $env:OMT_LIB_DIR = "target\libomt-ref"; cargo test --features interop --test interop
 
-    Needs git, the .NET 8 SDK (NativeAOT) and Visual Studio's C++ tools.
+    Needs git, the .NET 10 SDK (NativeAOT) and Visual Studio's C++ tools.
     Upstream publishes no binaries, so this is the only route.
 #>
 param([string]$Out = (Join-Path (Split-Path -Parent $PSScriptRoot) "target\libomt-ref"))

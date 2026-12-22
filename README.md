@@ -195,7 +195,8 @@ cargo test                              # library: unit + sender-to-receiver ove
 cargo test -p gst-plugin-omt            # elements against each other
 OMT_TEST_MDNS=1 cargo test              # + real mDNS advertise/discover
 scripts/build-libomt.sh                 # (or .ps1 on Windows) build the reference
-OMT_LIB_DIR=target/libomt-ref cargo test --features interop --test interop
+LD_LIBRARY_PATH=$PWD/target/libomt-ref OMT_LIB_DIR=$PWD/target/libomt-ref \
+  cargo test --features interop --test interop      # DYLD_LIBRARY_PATH on macOS
 ```
 
 ## Licence

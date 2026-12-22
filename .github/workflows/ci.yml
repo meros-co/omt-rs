@@ -40,7 +40,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: "8.0.x"
+          dotnet-version: "10.0.x"
       # libomt discovers through Avahi on Linux and aborts the process when no
       # daemon answers on the system bus. macOS (mDNSResponder) and Windows
       # (DnsApi) run their discovery services out of the box.
@@ -60,7 +60,12 @@ jobs:
         run: scripts/build-libomt.ps1 -Out "$env:RUNNER_TEMP\libomt"
       - name: Interop tests
         shell: bash
-        run: OMT_LIB_DIR="$RUNNER_TEMP/libomt" cargo test -p omt-rs --features interop --test interop
+        # libomt loads libvmx by name, so its folder is on the loader's path
+        # (Windows finds the copy the test has already loaded).
+        run: |
+          export OMT_LIB_DIR="$RUNNER_TEMP/libomt"
+          export LD_LIBRARY_PATH="$OMT_LIB_DIR" DYLD_LIBRARY_PATH="$OMT_LIB_DIR"
+          cargo test -p omt-rs --features interop --test interop
 
   # Mobile targets build (apps ship omt-rs on Android and iOS).
   android:

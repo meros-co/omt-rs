@@ -5,9 +5,11 @@
 # code path.
 #
 #   scripts/build-libomt.sh [out-dir]      (default: target/libomt-ref)
-#   OMT_LIB_DIR=target/libomt-ref cargo test --features interop --test interop
+#   LD_LIBRARY_PATH=$PWD/target/libomt-ref OMT_LIB_DIR=$PWD/target/libomt-ref \
+#     cargo test --features interop --test interop
+#   (DYLD_LIBRARY_PATH on macOS: libomt loads libvmx by name.)
 #
-# Needs git, the .NET 8 SDK (NativeAOT) and clang++.
+# Needs git, the .NET 10 SDK (NativeAOT) and clang++.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 out="${1:-$root/target/libomt-ref}"
@@ -36,7 +38,8 @@ esac
 
 cp "$work/libvmx/build/libvmx.$ext" "$out/"
 if [ -n "$rid" ]; then
-  cp "$work/libomt/bin/Release/net8.0/$rid/native/libomt.$ext" "$out/"
+  # Whichever .NET upstream targets now.
+  cp "$work"/libomt/bin/Release/net*/"$rid/native/libomt.$ext" "$out/"
 else
   cp "$work/libomt/build/libomt.$ext" "$out/"
 fi
