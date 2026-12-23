@@ -263,7 +263,12 @@ impl Advertiser {
 impl Drop for Advertiser {
     fn drop(&mut self) {
         let _ = self.daemon.unregister(&self.fullname);
-        let _ = self.daemon.shutdown();
+        // The goodbye goes out on the daemon's own thread, which a process
+        // that exits right after this would take down with it: wait for the
+        // daemon to have worked through both.
+        if let Ok(done) = self.daemon.shutdown() {
+            let _ = done.recv_timeout(Duration::from_secs(1));
+        }
     }
 }
 
@@ -277,6 +282,25 @@ mod diag {
     //!     OMT_MDNS_DIAG=1 cargo test mdns_event_dump -- --nocapture
 
     use super::*;
+
+    /// By the time an advertiser is gone its record is withdrawn, so a
+    /// process may exit at once. Opt-in, as it opens mDNS sockets:
+    ///
+    ///     OMT_TEST_MDNS=1 cargo test -p omt-rs an_advertiser
+    #[test]
+    fn an_advertiser_withdraws_its_record_before_it_is_gone() {
+        if std::env::var("OMT_TEST_MDNS").is_err() {
+            eprintln!("OMT_TEST_MDNS not set - skipping");
+            return;
+        }
+        let advertiser = Advertiser::new("Goodbye Test", 6999).expect("advertise");
+        let daemon = advertiser.daemon.clone();
+        let metrics = || daemon.get_metrics().unwrap().recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(metrics().get("unregister"), None);
+        drop(advertiser);
+        let status = daemon.status().unwrap().recv_timeout(Duration::from_millis(1)).unwrap();
+        assert!(matches!(status, mdns_sd::DaemonStatus::Shutdown), "still at work: {status:?}");
+    }
 
     #[test]
     fn mdns_event_dump() {
