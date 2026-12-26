@@ -17,6 +17,8 @@
 //!
 //! Timestamps are OMT ticks: 100 ns units ([`protocol::TICKS_PER_SECOND`]).
 
+#[cfg(target_vendor = "apple")]
+mod apple_link;
 pub mod audio;
 pub mod discovery;
 pub mod metadata;

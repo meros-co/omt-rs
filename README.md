@@ -92,6 +92,10 @@ continuous on that timeline. Shared by a source's video and audio, they keep
 the two in sync with each other and with the local clock indefinitely — the
 tests simulate eight hours at up to 300 ppm and hold A/V within a frame.
 
+An iOS, tvOS or macOS app that links the crate in a static library lists
+nothing for it: the crate asks the linker for the C++ library its codec needs
+(`src/apple_link.rs`).
+
 ## GStreamer
 
 ```sh

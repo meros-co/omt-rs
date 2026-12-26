@@ -4,6 +4,10 @@
 
 use std::os::raw::{c_int, c_uchar, c_void};
 
+#[cfg(target_vendor = "apple")]
+#[used]
+static LINKED: &u8 = &crate::apple_link::REQUESTS;
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct VmxSize {
