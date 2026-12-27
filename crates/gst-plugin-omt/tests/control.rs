@@ -8,6 +8,8 @@ use gst::prelude::*;
 fn init() {
     static INIT: std::sync::Once = std::sync::Once::new();
     INIT.call_once(|| {
+        // The elements only talk to each other here.
+        omt::net::set_preferred_interface("127.0.0.1");
         gst::init().unwrap();
         gstomt::plugin_register_static().expect("register plugin");
     });

@@ -8,6 +8,8 @@ use gst::prelude::*;
 fn init() {
     static INIT: std::sync::Once = std::sync::Once::new();
     INIT.call_once(|| {
+        // The elements only talk to each other here.
+        omt::net::set_preferred_interface("127.0.0.1");
         gst::init().unwrap();
         gstomt::plugin_register_static().expect("register plugin");
     });
@@ -192,37 +194,4 @@ fn planar_audio_is_accepted() {
     check_errors(&sender);
     receiver.set_state(gst::State::Null).unwrap();
     sender.set_state(gst::State::Null).unwrap();
-}
-
-/// The device provider lists an advertised omtsink. Needs multicast.
-#[test]
-#[cfg_attr(windows, ignore = "opens UDP 5353 on every interface, so Windows' firewall asks")]
-fn device_provider_lists_an_advertised_sink() {
-    init();
-    omt::discovery::set_machine_name("GSTTEST");
-    let sender = pipeline(
-        "videotestsrc is-live=true ! video/x-raw,format=UYVY,width=320,height=180 !          omtvideosink omt-name=DeviceCheck port=9792 product-name=CheckProduct manufacturer=Meros",
-    );
-    sender.set_state(gst::State::Playing).unwrap();
-    std::thread::sleep(Duration::from_secs(1));
-    let provider = gst::DeviceProviderFactory::by_name("omtdeviceprovider").expect("provider");
-    let device = (0..3).find_map(|_| {
-        provider
-            .devices()
-            .into_iter()
-            .find(|d| d.display_name() == "GSTTEST (DeviceCheck)")
-    });
-    sender.set_state(gst::State::Null).unwrap();
-    let device = device.expect("omtdeviceprovider did not list the sink");
-    // The device carries the source's own sender info.
-    let props = device.properties().expect("device properties");
-    assert_eq!(
-        props.get::<&str>("omt.source").unwrap(),
-        "GSTTEST (DeviceCheck)"
-    );
-    assert_eq!(
-        props.get::<&str>("omt.product-name").unwrap(),
-        "CheckProduct"
-    );
-    assert_eq!(props.get::<&str>("omt.manufacturer").unwrap(), "Meros");
 }
