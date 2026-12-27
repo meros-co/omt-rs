@@ -16,13 +16,18 @@ out="${1:-$root/target/libomt-ref}"
 work="$out/_src"
 mkdir -p "$work" "$out"
 
-for repo in libvmx libomtnet libomt; do
-  if [ -d "$work/$repo/.git" ]; then
-    git -C "$work/$repo" pull --ff-only
-  else
-    git clone --depth 1 "https://github.com/openmediatransport/$repo.git" "$work/$repo"
-  fi
-done
+# The commits the tests were written against. Newer ones have changed the .NET
+# they need and the way they build.
+fetch() {
+  local dir="$work/$1"
+  [ -d "$dir/.git" ] || git init -q "$dir"
+  git -C "$dir" cat-file -e "$2^{commit}" 2>/dev/null ||
+    git -C "$dir" fetch -q --depth 1 "https://github.com/openmediatransport/$1.git" "$2"
+  git -C "$dir" checkout -q --force "$2"
+}
+fetch libvmx 31724bb96530325a989bc157c8e07538d6f1c4db
+fetch libomtnet 565a3c047bac3da8be9b6e02d76d8d88f0deeb9c
+fetch libomt b573b0d51243bd94034036a1486932a74a9a5243
 
 case "$(uname -s)-$(uname -m)" in
   Darwin-*)        script=buildmacuniversal.sh; ext=dylib; rid="" ;;
@@ -38,8 +43,7 @@ esac
 
 cp "$work/libvmx/build/libvmx.$ext" "$out/"
 if [ -n "$rid" ]; then
-  # Whichever .NET upstream targets now.
-  cp "$work"/libomt/bin/Release/net*/"$rid/native/libomt.$ext" "$out/"
+  cp "$work/libomt/bin/Release/net10.0/$rid/native/libomt.$ext" "$out/"
 else
   cp "$work/libomt/build/libomt.$ext" "$out/"
 fi

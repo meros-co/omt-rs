@@ -27,10 +27,18 @@ if (Test-Path (Join-Path $installer "vswhere.exe")) { $env:PATH = "$installer;$e
 </configuration>
 '@ | Set-Content -Encoding utf8 (Join-Path $work "nuget.config")
 
-foreach ($repo in "libvmx", "libomtnet", "libomt") {
+# The commits the tests were written against, as in build-libomt.sh.
+$commits = [ordered]@{
+    libvmx    = "31724bb96530325a989bc157c8e07538d6f1c4db"
+    libomtnet = "565a3c047bac3da8be9b6e02d76d8d88f0deeb9c"
+    libomt    = "b573b0d51243bd94034036a1486932a74a9a5243"
+}
+foreach ($repo in $commits.Keys) {
     $dir = Join-Path $work $repo
-    if (Test-Path (Join-Path $dir ".git")) { git -C $dir pull --ff-only }
-    else { git clone --depth 1 "https://github.com/openmediatransport/$repo.git" $dir }
+    if (-not (Test-Path (Join-Path $dir ".git"))) { git init -q $dir }
+    git -C $dir fetch -q --depth 1 "https://github.com/openmediatransport/$repo.git" $commits[$repo]
+    if ($LASTEXITCODE -ne 0) { throw "git failed for $repo" }
+    git -C $dir checkout -q --force $commits[$repo]
     if ($LASTEXITCODE -ne 0) { throw "git failed for $repo" }
 }
 
