@@ -13,6 +13,8 @@
 //! crash the process during exit unless it is shut down first.
 #![cfg(feature = "interop")]
 
+mod network;
+
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -158,8 +160,8 @@ fn gradient_bgra() -> Vec<u8> {
 }
 
 #[test]
-#[cfg_attr(windows, ignore = "libomt listens on every interface, so Windows' firewall asks")]
 fn interop_with_the_official_libomt() {
+    network::allowed();
     // Never unloaded: the .NET runtime inside libomt registers a thread-exit
     // destructor on every thread that calls it, and on Linux dlclose really
     // unmaps the code, so dropping the library before this thread exits

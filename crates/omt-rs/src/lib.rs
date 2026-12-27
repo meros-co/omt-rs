@@ -23,6 +23,9 @@ pub mod audio;
 pub mod discovery;
 pub mod metadata;
 pub mod net;
+#[cfg(test)]
+#[path = "../tests/network/mod.rs"]
+mod network;
 pub mod protocol;
 mod quality;
 pub mod receive;

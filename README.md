@@ -204,8 +204,12 @@ cargo run -p omt-rs --example mdns_events           # what discovery sees, event
 ```
 
 The discovery and interop tests need multicast. They open ports on every
-interface, which Windows' firewall asks about, so on Windows they are ignored
-by default: `cargo test -- --include-ignored` runs them, as CI does.
+interface, and Windows' firewall asks about each new program file that does. So
+on Windows they fail before they open a port, unless `NETWORK_TESTS=1` is set,
+as CI does. To be asked only once, set cargo's runner
+(`CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER`) to a program that copies each
+test program to one fixed path and runs it there with `NETWORK_TESTS=1`. The
+other tests stay on 127.0.0.1.
 
 ## Licence
 

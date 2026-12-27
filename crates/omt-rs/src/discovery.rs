@@ -292,8 +292,8 @@ mod tests {
     /// By the time an advertiser is gone its record is withdrawn, so a
     /// process may exit at once.
     #[test]
-    #[cfg_attr(windows, ignore = "opens UDP 5353 on every interface, so Windows' firewall asks")]
     fn an_advertiser_withdraws_its_record_before_it_is_gone() {
+        crate::network::allowed();
         let advertiser = Advertiser::new("Goodbye Test", 6999).expect("advertise");
         let daemon = advertiser.daemon.clone();
         let metrics = || daemon.get_metrics().unwrap().recv_timeout(Duration::from_secs(5)).unwrap();

@@ -10,6 +10,11 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# On Windows the tests that listen on every interface fail without this: its
+# firewall would ask a person at the machine.
+env:
+  NETWORK_TESTS: "1"
+
 jobs:
   test:
     name: Test (${{ matrix.os }})
@@ -24,9 +29,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       # libvmx needs clang (-fdeclspec) on Linux; ubuntu-latest ships it.
       - name: Test
-        # The mDNS tests are ignored on Windows, for its firewall's sake; here
-        # they run.
-        run: cargo test -p omt-rs --all-targets -- --include-ignored
+        run: cargo test -p omt-rs --all-targets
 
   # The official libomt, built from source, against omt-rs in both directions.
   interop:
@@ -67,7 +70,7 @@ jobs:
         run: |
           export OMT_LIB_DIR="$RUNNER_TEMP/libomt"
           export LD_LIBRARY_PATH="$OMT_LIB_DIR" DYLD_LIBRARY_PATH="$OMT_LIB_DIR"
-          cargo test -p omt-rs --features interop --test interop -- --include-ignored
+          cargo test -p omt-rs --features interop --test interop
 
   # Mobile targets build (apps ship omt-rs on Android and iOS).
   android:
@@ -131,7 +134,7 @@ jobs:
           "PKG_CONFIG_PATH=$root\lib\pkgconfig" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
           "PKG_CONFIG=$root\bin\pkg-config.exe" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
       - name: Test
-        run: cargo test -p gst-plugin-omt -- --include-ignored
+        run: cargo test -p gst-plugin-omt
       - name: Build the plugin
         run: cargo build -p gst-plugin-omt --release
       - name: Inspect

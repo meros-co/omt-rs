@@ -1,20 +1,21 @@
 //! Advertising, discovering and resolving over real mDNS, in a test program of
 //! its own because the machine's name is one setting for the whole process.
-//! These need multicast. Windows' firewall asks about a program that opens
-//! mDNS's port, so there they run only with `--include-ignored`, as CI does.
+//! These need multicast.
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use omt::send::{Sender, SenderConfig};
 
+mod network;
+
 /// The machine name every test here advertises under.
 const MACHINE: &str = "OMTRSTEST";
 
 /// A sender is found by its name, and its name resolves to its port.
 #[test]
-#[cfg_attr(windows, ignore = "opens UDP 5353 on every interface, so Windows' firewall asks")]
 fn discovery_finds_an_advertised_sender() {
+    network::allowed();
     omt::discovery::set_machine_name(MACHINE);
     let mut config = SenderConfig::new("Discovery Check", 640, 360, (30, 1));
     config.port = 0;
@@ -28,8 +29,8 @@ fn discovery_finds_an_advertised_sender() {
 
 /// A watch reports an advertised sender, then its removal.
 #[test]
-#[cfg_attr(windows, ignore = "opens UDP 5353 on every interface, so Windows' firewall asks")]
 fn the_watch_reports_a_sender_coming_and_going() {
+    network::allowed();
     omt::discovery::set_machine_name(MACHINE);
     let lists: Arc<Mutex<Vec<Vec<String>>>> = Arc::default();
     let seen = lists.clone();
