@@ -195,13 +195,17 @@ against the official libomt and runs in CI on all three desktop platforms.
 ## Tests
 
 ```sh
-cargo test                              # library: unit + sender-to-receiver over loopback
-cargo test -p gst-plugin-omt            # elements against each other
-OMT_TEST_MDNS=1 cargo test              # + real mDNS advertise/discover
+cargo test                              # library: unit, sender to receiver over loopback, mDNS
+cargo test -p gst-plugin-omt            # elements against each other; needs GStreamer
 scripts/build-libomt.sh                 # (or .ps1 on Windows) build the reference
 LD_LIBRARY_PATH=$PWD/target/libomt-ref OMT_LIB_DIR=$PWD/target/libomt-ref \
   cargo test --features interop --test interop      # DYLD_LIBRARY_PATH on macOS
+cargo run -p omt-rs --example mdns_events           # what discovery sees, event by event
 ```
+
+The discovery and interop tests need multicast. They open ports on every
+interface, which Windows' firewall asks about, so on Windows they are ignored
+by default: `cargo test -- --include-ignored` runs them, as CI does.
 
 ## Licence
 

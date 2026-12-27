@@ -391,27 +391,6 @@ async fn the_async_receiver_reads_video_and_audio() {
     pump.join().unwrap();
 }
 
-/// Advertise, discover and resolve over real mDNS. Opt-in: multicast is often
-/// unavailable on CI runners.
-///
-///     OMT_TEST_MDNS=1 cargo test discovery_finds_an_advertised_sender
-#[test]
-fn discovery_finds_an_advertised_sender() {
-    if std::env::var("OMT_TEST_MDNS").is_err() {
-        eprintln!("OMT_TEST_MDNS not set - skipping");
-        return;
-    }
-    omt::discovery::set_machine_name("OMTRSTEST");
-    let mut config = SenderConfig::new("Discovery Check", W, H, (30, 1));
-    config.port = 0;
-    let tx = Sender::new(config).unwrap();
-    let name = "OMTRSTEST (Discovery Check)";
-    let found = (0..4).any(|_| omt::discovery::discover(3000).iter().any(|n| n == name));
-    assert!(found, "{name} not discovered");
-    let addr = omt::discovery::resolve(name, 5000).expect("resolve");
-    assert!(addr.ends_with(&format!(":{}", tx.port())), "{addr}");
-}
-
 /// A sender may be created before its video format is known (a GStreamer sink
 /// learns it from caps) and may change it mid-stream.
 #[test]
@@ -577,39 +556,4 @@ fn a_read_timeout_is_told_from_a_failure() {
     let e = error();
     assert!(!e.is_timeout(), "{e:?}");
     assert!(!omt::Error::Protocol("TimedOut".into()).is_timeout());
-}
-
-/// A watch reports an advertised sender, then its removal. Opt-in like the
-/// test above:
-///
-///     OMT_TEST_MDNS=1 cargo test the_watch_reports_a_sender
-#[test]
-fn the_watch_reports_a_sender_coming_and_going() {
-    if std::env::var("OMT_TEST_MDNS").is_err() {
-        eprintln!("OMT_TEST_MDNS not set - skipping mDNS watch test");
-        return;
-    }
-    use std::sync::{Arc, Mutex};
-    omt::discovery::set_machine_name("OMTRSWATCH");
-    let lists: Arc<Mutex<Vec<Vec<String>>>> = Arc::default();
-    let seen = lists.clone();
-    let _watch = omt::discovery::watch(move |l| seen.lock().unwrap().push(l)).expect("watch");
-    let advertiser = omt::discovery::Advertiser::new("Watched", 6499).expect("advertise");
-    let name = omt::discovery::full_source_name("Watched");
-    let latest_has = |want: bool| {
-        let start = std::time::Instant::now();
-        while start.elapsed() < std::time::Duration::from_secs(15) {
-            let has = lists.lock().unwrap().last().is_some_and(|l| l.contains(&name));
-            if has == want {
-                return true;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
-        false
-    };
-    assert!(latest_has(true), "{name} never appeared: {:?}", lists.lock().unwrap());
-    drop(advertiser);
-    assert!(latest_has(false), "{name}'s removal was never reported");
-    let all = lists.lock().unwrap();
-    assert!(all.windows(2).all(|w| w[0] != w[1]), "repeated a list: {all:?}");
 }

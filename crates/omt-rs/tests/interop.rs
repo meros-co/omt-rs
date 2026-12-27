@@ -158,6 +158,7 @@ fn gradient_bgra() -> Vec<u8> {
 }
 
 #[test]
+#[cfg_attr(windows, ignore = "libomt listens on every interface, so Windows' firewall asks")]
 fn interop_with_the_official_libomt() {
     // Never unloaded: the .NET runtime inside libomt registers a thread-exit
     // destructor on every thread that calls it, and on Linux dlclose really
@@ -266,22 +267,12 @@ fn their_sender_to_our_receiver(lib: &LibOmt) {
         lib.sym(b"omt_send_create\0");
     let send: Symbol<unsafe extern "C" fn(*mut c_void, *mut MediaFrame) -> c_int> =
         lib.sym(b"omt_send\0");
-    let get_address: Symbol<unsafe extern "C" fn(*mut c_void, *mut c_char, c_int) -> c_int> =
-        lib.sym(b"omt_send_getaddress\0");
     let destroy: Symbol<unsafe extern "C" fn(*mut c_void)> = lib.sym(b"omt_send_destroy\0");
 
     let name = CString::new("omt-rs interop ref").unwrap();
     let tx = unsafe { create(name.as_ptr(), QUALITY_DEFAULT) };
     assert!(!tx.is_null(), "omt_send_create failed");
-    let mut buf = vec![0 as c_char; 512];
-    unsafe { get_address(tx, buf.as_mut_ptr(), buf.len() as c_int) };
-    // libomt reports its source name ("HOST (name)"), not an address.
-    let source = unsafe { CStr::from_ptr(buf.as_ptr()) }
-        .to_string_lossy()
-        .to_string();
-    let connections: Symbol<unsafe extern "C" fn(*mut c_void) -> c_int> =
-        lib.sym(b"omt_send_connections ");
-    let port = their_port(&source, || unsafe { connections(tx) });
+    let port = their_port(&their_name(lib, tx));
     let mut rx =
         BlockingReceiver::connect(&format!("127.0.0.1:{port}"), ReceiverOptions::default())
             .expect("connect");
@@ -360,34 +351,25 @@ fn their_sender_to_our_receiver(lib: &LibOmt) {
     assert!(audio.planar.iter().all(|&s| (s - 0.25).abs() < 1e-6));
 }
 
-/// The port libomt's sender listens on. Resolving its advertisement with
-/// omt-rs discovery checks that path against libomt too, when multicast works;
-/// otherwise (common on CI runners) find it in OMT's port range on loopback,
-/// confirming each candidate by watching this sender's connection count rise,
-/// so another OMT sender on the machine cannot be mistaken for it.
-fn their_port(source: &str, connections: impl Fn() -> c_int) -> u16 {
-    if std::env::var("OMT_TEST_MDNS").is_ok() {
-        let addr = omt::discovery::resolve(source, 5000)
-            .unwrap_or_else(|| panic!("omt-rs discovery could not resolve libomt's {source:?}"));
-        eprintln!("resolved libomt's advertisement: {source} -> {addr}");
-        return addr.rsplit(':').next().unwrap().parse().unwrap();
-    }
-    for port in 6400..=6600 {
-        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], port));
-        let Ok(probe) = std::net::TcpStream::connect_timeout(&addr, Duration::from_millis(50))
-        else {
-            continue;
-        };
-        let before = Instant::now();
-        while before.elapsed() < Duration::from_millis(500) {
-            if connections() > 0 {
-                drop(probe);
-                return port;
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    }
-    panic!("libomt's listener not found in 6400-6600");
+/// The full name ("HOST (name)") libomt advertises its sender under, which is
+/// what `omt_send_getaddress` reports.
+fn their_name(lib: &LibOmt, sender: *mut c_void) -> String {
+    let get_address: Symbol<unsafe extern "C" fn(*mut c_void, *mut c_char, c_int) -> c_int> =
+        lib.sym(b"omt_send_getaddress\0");
+    let mut buf = vec![0 as c_char; 512];
+    unsafe { get_address(sender, buf.as_mut_ptr(), buf.len() as c_int) };
+    unsafe { CStr::from_ptr(buf.as_ptr()) }
+        .to_string_lossy()
+        .to_string()
+}
+
+/// The port libomt's sender listens on, from its advertisement, which checks
+/// omt-rs discovery against libomt too.
+fn their_port(source: &str) -> u16 {
+    let addr = omt::discovery::resolve(source, 5000)
+        .unwrap_or_else(|| panic!("omt-rs discovery could not resolve libomt's {source:?}"));
+    eprintln!("resolved libomt's advertisement: {source} -> {addr}");
+    addr.rsplit(':').next().unwrap().parse().unwrap()
 }
 
 fn wait_until(mut cond: impl FnMut() -> bool, what: &str) {
@@ -504,8 +486,6 @@ fn tally_and_info_with_their_sender(lib: &LibOmt) {
         lib.sym(b"omt_send_setsenderinformation\0");
     let get_tally: Symbol<unsafe extern "C" fn(*mut c_void, c_int, *mut RefTally) -> c_int> =
         lib.sym(b"omt_send_gettally\0");
-    let connections: Symbol<unsafe extern "C" fn(*mut c_void) -> c_int> =
-        lib.sym(b"omt_send_connections\0");
     let destroy: Symbol<unsafe extern "C" fn(*mut c_void)> = lib.sym(b"omt_send_destroy\0");
 
     let name = CString::new("omt-rs tally ref").unwrap();
@@ -518,7 +498,7 @@ fn tally_and_info_with_their_sender(lib: &LibOmt) {
     };
     let mut ref_info = RefSenderInfo::from(&info);
     unsafe { set_info(tx, &mut *ref_info) };
-    let port = their_port("omt-rs tally ref", || unsafe { connections(tx) });
+    let port = their_port(&their_name(lib, tx));
 
     let mut rx = BlockingReceiver::connect(
         &format!("127.0.0.1:{port}"),

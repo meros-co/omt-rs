@@ -273,78 +273,6 @@ impl Drop for Advertiser {
 }
 
 #[cfg(test)]
-mod diag {
-    //! Opt-in diagnostic for a discovery that finds nothing: prints every
-    //! event mdns-sd emits, not just ServiceResolved, so a browse that sees
-    //! the record but fails to resolve it is distinguishable from one that
-    //! never sees it at all.
-    //!
-    //!     OMT_MDNS_DIAG=1 cargo test mdns_event_dump -- --nocapture
-
-    use super::*;
-
-    /// By the time an advertiser is gone its record is withdrawn, so a
-    /// process may exit at once. Opt-in, as it opens mDNS sockets:
-    ///
-    ///     OMT_TEST_MDNS=1 cargo test -p omt-rs an_advertiser
-    #[test]
-    fn an_advertiser_withdraws_its_record_before_it_is_gone() {
-        if std::env::var("OMT_TEST_MDNS").is_err() {
-            eprintln!("OMT_TEST_MDNS not set - skipping");
-            return;
-        }
-        let advertiser = Advertiser::new("Goodbye Test", 6999).expect("advertise");
-        let daemon = advertiser.daemon.clone();
-        let metrics = || daemon.get_metrics().unwrap().recv_timeout(Duration::from_secs(5)).unwrap();
-        assert_eq!(metrics().get("unregister"), None);
-        drop(advertiser);
-        let status = daemon.status().unwrap().recv_timeout(Duration::from_millis(1)).unwrap();
-        assert!(matches!(status, mdns_sd::DaemonStatus::Shutdown), "still at work: {status:?}");
-    }
-
-    #[test]
-    fn mdns_event_dump() {
-        if std::env::var("OMT_MDNS_DIAG").is_err() {
-            eprintln!("OMT_MDNS_DIAG not set - skipping");
-            return;
-        }
-        let daemon = ServiceDaemon::new().expect("ServiceDaemon::new");
-        let rx = daemon.browse(SERVICE_TYPE).expect("browse");
-        let deadline = Instant::now() + Duration::from_secs(8);
-        let mut count = 0;
-        while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
-            match rx.recv_timeout(remaining) {
-                Ok(ev) => {
-                    count += 1;
-                    match ev {
-                        ServiceEvent::ServiceFound(ty, name) => {
-                            eprintln!("  ServiceFound   {ty} {name}")
-                        }
-                        ServiceEvent::ServiceResolved(info) => eprintln!(
-                            "  ServiceResolved {} port={} addrs={:?}",
-                            info.get_fullname(),
-                            info.get_port(),
-                            info.get_addresses()
-                        ),
-                        ServiceEvent::SearchStarted(s) => eprintln!("  SearchStarted  {s}"),
-                        ServiceEvent::SearchStopped(s) => eprintln!("  SearchStopped  {s}"),
-                        ServiceEvent::ServiceRemoved(ty, name) => {
-                            eprintln!("  ServiceRemoved {ty} {name}")
-                        }
-                    }
-                }
-                Err(e) => {
-                    eprintln!("  recv ended: {e}");
-                    break;
-                }
-            }
-        }
-        eprintln!("total events: {count}");
-        let _ = daemon.shutdown();
-    }
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -359,5 +287,19 @@ mod tests {
         assert!(!is_global_v6(&"fe80::1".parse().unwrap()));
         assert!(is_global_v6(&"2001:db8::1".parse().unwrap()));
         assert!(!is_global_v6(&"192.168.1.2".parse().unwrap()));
+    }
+
+    /// By the time an advertiser is gone its record is withdrawn, so a
+    /// process may exit at once.
+    #[test]
+    #[cfg_attr(windows, ignore = "opens UDP 5353 on every interface, so Windows' firewall asks")]
+    fn an_advertiser_withdraws_its_record_before_it_is_gone() {
+        let advertiser = Advertiser::new("Goodbye Test", 6999).expect("advertise");
+        let daemon = advertiser.daemon.clone();
+        let metrics = || daemon.get_metrics().unwrap().recv_timeout(Duration::from_secs(5)).unwrap();
+        assert_eq!(metrics().get("unregister"), None);
+        drop(advertiser);
+        let status = daemon.status().unwrap().recv_timeout(Duration::from_millis(1)).unwrap();
+        assert!(matches!(status, mdns_sd::DaemonStatus::Shutdown), "still at work: {status:?}");
     }
 }

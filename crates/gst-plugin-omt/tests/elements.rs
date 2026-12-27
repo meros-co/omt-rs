@@ -194,15 +194,10 @@ fn planar_audio_is_accepted() {
     sender.set_state(gst::State::Null).unwrap();
 }
 
-/// The device provider lists an advertised omtsink. Opt-in: needs multicast.
-///
-///     OMT_TEST_MDNS=1 cargo test -p gst-plugin-omt device_provider
+/// The device provider lists an advertised omtsink. Needs multicast.
 #[test]
+#[cfg_attr(windows, ignore = "opens UDP 5353 on every interface, so Windows' firewall asks")]
 fn device_provider_lists_an_advertised_sink() {
-    if std::env::var("OMT_TEST_MDNS").is_err() {
-        eprintln!("OMT_TEST_MDNS not set - skipping");
-        return;
-    }
     init();
     omt::discovery::set_machine_name("GSTTEST");
     let sender = pipeline(
