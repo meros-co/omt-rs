@@ -52,7 +52,7 @@ pub fn set_machine_name(name: &str) {
 /// Windows DNS-SD rejects them.
 ///
 /// A name that would be longer than the 63 bytes mDNS allows is shortened:
-/// the source's name first, as libomt does, then the machine's.
+/// the machine's part first, so that one machine's sources stay apart.
 pub fn full_source_name(name: &str) -> String {
     let machine = MACHINE_NAME
         .lock()
@@ -70,23 +70,32 @@ pub fn full_source_name(name: &str) -> String {
     fit(&machine, &name.replace('.', ""))
 }
 
-/// `machine (name)` within [`MAX_NAME`]. The name gives way down to 16 bytes,
-/// so that a long machine name doesn't make all its sources look the same.
+/// `machine (name)` within [`MAX_NAME`]. The name stays whole if one character
+/// of the machine's still fits beside it.
 fn fit(machine: &str, name: &str) -> String {
     const ROOM: usize = MAX_NAME - " ()".len();
-    let name = start(name, ROOM.saturating_sub(machine.len()).max(16));
-    let machine = start(machine, ROOM - name.len());
+    let least = machine.chars().next().map_or(0, char::len_utf8);
+    let name = start(name, ROOM - least).trim_end();
+    let machine = start(machine, ROOM - name.len()).trim_end();
     format!("{machine} ({name})")
 }
 
-/// The first `max` bytes of `s` at most, without half a character or a space
-/// at the end.
+/// The first `max` bytes of `s` at most, in whole characters.
 fn start(s: &str, max: usize) -> &str {
-    if s.len() <= max {
-        return s;
-    }
-    let end = (0..=max).rev().find(|&i| s.is_char_boundary(i)).unwrap_or(0);
-    s[..end].trim_end()
+    let end = (0..=max.min(s.len())).rev().find(|&i| s.is_char_boundary(i));
+    &s[..end.unwrap_or(0)]
+}
+
+/// Whether `heard` is the name `cut` with a number after it, as mDNS renames a
+/// service whose name is taken: "name (2)", with the name's end cut off to
+/// make room.
+fn is_renamed(heard: &str, cut: &str) -> bool {
+    let Some((name, number)) = heard.strip_suffix(')').and_then(|h| h.rsplit_once(" (")) else {
+        return false;
+    };
+    let digits = !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit());
+    // Up to three bytes less, for a character that didn't fit whole.
+    digits && cut.starts_with(name) && name.len() + " ()".len() + number.len() + 3 >= cut.len()
 }
 
 /// The OMT source name in a service's full name, e.g. "HOST (Source)": the
@@ -192,7 +201,15 @@ pub fn watch(on_change: impl Fn(Vec<String>) + Send + 'static) -> Result<Watch, 
 
 /// Resolves an OMT source name to a `host:port` string. Blocks up to
 /// `timeout_ms`. Returns the first usable address.
+///
+/// No service can have a name longer than 63 bytes. libomt still reports such
+/// a name for its sender on a machine with a long one, and macOS advertises
+/// its first 63 bytes. So a longer name finds the source with that start,
+/// unless more than one could be meant: then this returns `None`.
 pub fn resolve(name: &str, timeout_ms: u64) -> Option<String> {
+    if name.len() > MAX_NAME {
+        return resolve_cut(name, timeout_ms);
+    }
     let (daemon, rx) = browse().ok()?;
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
     // Prefer a routable IPv4 address. mdns-sd returns an unordered address set
@@ -204,16 +221,14 @@ pub fn resolve(name: &str, timeout_ms: u64) -> Option<String> {
         match rx.recv_timeout(remaining) {
             Ok(ServiceEvent::ServiceResolved(info)) => {
                 if name_of(&info.fullname) == name {
-                    let port = info.port;
                     let addrs: Vec<IpAddr> = info.addresses.iter().map(|a| a.to_ip_addr()).collect();
-                    if let Some(v4) = addrs.iter().find(|a| a.is_ipv4()) {
-                        result = Some(format!("{v4}:{port}"));
-                        break;
-                    }
-                    if result.is_none() {
-                        if let Some(v6) = addrs.iter().find(|a| is_global_v6(a)) {
-                            result = Some(format!("[{v6}]:{port}"));
+                    match dialable(&addrs, info.port) {
+                        Some((addr, true)) => {
+                            result = Some(addr);
+                            break;
                         }
+                        Some((addr, false)) if result.is_none() => result = Some(addr),
+                        _ => {}
                     }
                 }
             }
@@ -223,6 +238,57 @@ pub fn resolve(name: &str, timeout_ms: u64) -> Option<String> {
     }
     let _ = daemon.shutdown();
     result
+}
+
+/// `host:port` of the best address, and whether it is IPv4.
+fn dialable(addrs: &[IpAddr], port: u16) -> Option<(String, bool)> {
+    if let Some(v4) = addrs.iter().find(|a| a.is_ipv4()) {
+        return Some((format!("{v4}:{port}"), true));
+    }
+    addrs.iter().find(|a| is_global_v6(a)).map(|v6| (format!("[{v6}]:{port}"), false))
+}
+
+/// [`resolve`] for a name longer than a service's can be.
+fn resolve_cut(name: &str, timeout_ms: u64) -> Option<String> {
+    let cut = start(name, MAX_NAME);
+    let (daemon, rx) = browse().ok()?;
+    let mut deadline = Instant::now() + Duration::from_millis(timeout_ms);
+    let mut found: Option<(String, bool)> = None;
+    let mut renamed = BTreeSet::new();
+    while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
+        match rx.recv_timeout(remaining) {
+            Ok(ServiceEvent::ServiceResolved(info)) => {
+                let heard = name_of(&info.fullname);
+                if is_renamed(&heard, cut) {
+                    renamed.insert(heard);
+                } else if heard == cut {
+                    let addrs: Vec<IpAddr> = info.addresses.iter().map(|a| a.to_ip_addr()).collect();
+                    if let Some(addr) = dialable(&addrs, info.port) {
+                        if found.is_none() {
+                            // Time for another source that could be meant.
+                            deadline = deadline.min(Instant::now() + SETTLE);
+                        }
+                        if addr.1 || found.is_none() {
+                            found = Some(addr);
+                        }
+                    }
+                }
+            }
+            Ok(ServiceEvent::ServiceRemoved(_, full)) => {
+                renamed.remove(&name_of(&full));
+            }
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+    let _ = daemon.shutdown();
+    let (addr, _) = found?;
+    if !renamed.is_empty() {
+        log::warn!("OMT source {name:?} could be {cut:?} or {renamed:?}: taking none of them");
+        return None;
+    }
+    log::info!("OMT source {name:?} found as {cut:?}, the 63 bytes that mDNS carries: {addr}");
+    Some(addr)
 }
 
 /// A non-link-local IPv6 address (dialable without a scope id).
@@ -305,16 +371,26 @@ mod tests {
     fn long_names_are_shortened_to_what_mdns_carries() {
         let as_it_is = format!("{} ({})", "M".repeat(30), "n".repeat(30));
         assert_eq!(fit(&"M".repeat(30), &"n".repeat(30)), as_it_is);
-        // The source's name first, without a space left at its end.
-        assert_eq!(fit("STUDIO-PC", &"n".repeat(60)), format!("STUDIO-PC ({})", "n".repeat(51)));
-        assert_eq!(fit("STUDIO-PC", &format!("{} end", "n".repeat(50))), format!("STUDIO-PC ({})", "n".repeat(50)));
-        // Then the machine's.
+        // The machine's part gives way, without a space left at its end.
         assert_eq!(fit(&"M".repeat(70), "Camera 1"), format!("{} (Camera 1)", "M".repeat(52)));
-        assert_eq!(fit(&"M".repeat(70), &"n".repeat(70)), format!("{} ({})", "M".repeat(44), "n".repeat(16)));
+        assert_eq!(fit("STUDIO PC", &"n".repeat(53)), format!("STUDIO ({})", "n".repeat(53)));
+        assert_eq!(fit("STUDIO-PC", &"n".repeat(59)), format!("S ({})", "n".repeat(59)));
+        // The source's name only if it doesn't fit even so.
+        assert_eq!(fit("STUDIO-PC", &"n".repeat(60)), format!("S ({})", "n".repeat(59)));
         // Whole characters only.
-        let name = fit(&"É".repeat(40), &"雪".repeat(40));
-        assert_eq!(name, format!("{} ({})", "É".repeat(22), "雪".repeat(5)));
-        assert!(name.len() <= MAX_NAME);
+        assert_eq!(fit(&"É".repeat(40), "Kamera"), format!("{} (Kamera)", "É".repeat(27)));
+        assert_eq!(fit("ÉCRAN", &"雪".repeat(40)), format!("ÉC ({})", "雪".repeat(19)));
+    }
+
+    #[test]
+    fn a_name_that_was_taken_is_told_from_another_source() {
+        let cut = &format!("{} (Cam", "M".repeat(58))[..63];
+        let renamed = |n: u32| format!("{} ({n})", &cut[..60 - n.to_string().len()]);
+        assert!(is_renamed(&renamed(2), cut) && is_renamed(&renamed(12), cut));
+        assert!(!is_renamed(cut, cut));
+        assert!(!is_renamed("MMMM (2)", cut), "a short name of its own");
+        assert!(!is_renamed(&format!("{} (Cam)", "M".repeat(57)), cut));
+        assert_eq!(start("雪雪", 4), "雪");
     }
 
     #[test]
