@@ -24,16 +24,17 @@
 */
 
 #pragma once
-#include <cstdint>
-#include <cstring>
-#include "thread_tasks.h"
+
+#include <stdalign.h>
+#include <stdint.h>
+#include <string.h>
+
+typedef struct ThreadTasks ThreadTasks;
+
 #ifdef _MSC_VER
-// LOCAL PATCH (see VENDORED.md): upstream omits extern "C" here, so every
-// VMX_API entry point is C++-mangled under MSVC and unreachable from a C ABI
-// caller. The non-MSVC branch below already declares C linkage; this matches it.
-#define VMX_API extern "C" __declspec(dllexport)
+#define VMX_API __declspec(dllexport)
 #else
-#define VMX_API extern "C" __attribute__((visibility("default")))
+#define VMX_API __attribute__((visibility("default")))
 #endif
 #if defined(_M_ARM64) | defined(__arm64) | defined(__aarch64__)
 #define ARM64
@@ -43,9 +44,11 @@
 #define AVX2 //Include AVX2 in all Intel builds as these functions will be dynamically called only if instruction set available.
 #endif
 
-const int VMX_SLICE_HEIGHT = 16;
-const int VMX_QUALITY_COUNT = 25;
-const int VMX_MAX_PLANES = 4;
+enum {
+	VMX_SLICE_HEIGHT = 16,
+	VMX_QUALITY_COUNT = 25,
+	VMX_MAX_PLANES = 4
+};
 
 typedef unsigned long long buffer_t;
 typedef unsigned char       BYTE;
@@ -110,7 +113,7 @@ typedef enum {
 	VMX_IMAGE_PA16,
 } VMX_IMAGE_FORMAT;
 
-struct VMX_SLICE_DATA
+typedef struct VMX_SLICE_DATA
 {
 	unsigned char* Stream;
 	unsigned char* StreamPos;
@@ -121,9 +124,9 @@ struct VMX_SLICE_DATA
 	buffer_t Temp;
 	buffer_t TempRead;
 	VMX_SIZE Size[3];
-};
+} VMX_SLICE_DATA;
 
-struct VMX_SLICE_SET
+typedef struct VMX_SLICE_SET
 {
 	VMX_SLICE_DATA DC;
 	VMX_SLICE_DATA AC;
@@ -132,21 +135,21 @@ struct VMX_SLICE_SET
 	VMX_SIZE PixelSize; //Size in pixels of the slice, for copying from source image data. Due to alignment last slice will be only 8 pixels height for 1080 for example.
 	VMX_SIZE PixelSizeInterlaced; //Same as above but for second field alignment adjustment at the mid point.
 	int LowerField; //=1 when this is a lower field slice
-	__declspec(align(64)) short TempBlock[128];
-	__declspec(align(64)) short TempBlock2[128];
-	__declspec(align(64)) short TempBlock3[128];
-};
+	alignas(64) short TempBlock[128];
+	alignas(64) short TempBlock2[128];
+	alignas(64) short TempBlock3[128];
+} VMX_SLICE_SET;
 
-struct VMX_PLANE
+typedef struct VMX_PLANE
 {
 	int Index;
 	VMX_SIZE Size;
 	int Stride; //Double this when dealing with 16bit data
 	BYTE* Data;
 	BYTE* DataLowerPreview;
-};
+} VMX_PLANE;
 
-struct VMX_INSTANCE
+typedef struct VMX_INSTANCE
 {
 	int avx2;
 	VMX_FORMAT Format;
@@ -191,10 +194,16 @@ struct VMX_INSTANCE
 	int ImageStrideA;
 
 	VMX_IMAGE_FORMAT ImageFormat;
+} VMX_INSTANCE;
+
+enum {
+	VMX_DECODE_MATRIX_COUNT = 64,
+	VMX_ENCODE_MATRIX_COUNT = 192
 };
 
-const int VMX_DECODE_MATRIX_COUNT = 64;
-const int VMX_ENCODE_MATRIX_COUNT = 192;
+#ifdef __cplusplus
+extern "C" {
+#endif
 
 //Public exports
 
@@ -503,10 +512,13 @@ VMX_API int VMX_SaveTo(VMX_INSTANCE* instance, BYTE* dst, int maxLen);
 VMX_API int VMX_GetEncodedPreviewLength(VMX_INSTANCE* instance);
 
 /**
-* Helper function to convert a BGRX image to UYVY. The destination buffer must be 64byte aligned.
+* Helper function to convert a BGRX image to UYVY. 
+* 
+* The width must be an even number.
+* 
 * @param[in] pSrc The source pixels in BGRA format. Alpha is ignored.
 * @param[in] srcStride The stride in bytes of each row of source pixels.
-* @param[in] pDst The destination buffer. This must be 64byte aligned.
+* @param[in] pDst The destination buffer.
 * @param[in] dstStride The stride in bytes of each row of destination pixels.
 * @param[in] size The dimensions of the pixels.
 */
@@ -519,12 +531,12 @@ VMX_API void VMX_BGRXToUYVY(BYTE* pSrc, int srcStride, BYTE* pDst, int dstStride
 * 
 * pDst will be left untouched if no pixels have changed, and no conversion will occur.
 * 
-* The destination buffer must be 64byte aligned.
+* The width must be an even number.
 * 
 * @param[in] pSrc The source pixels in BGRA format. Alpha is ignored.
 * @param[in] pSrcPrev The previous source pixels in BGRA format. Alpha is ignored.
 * @param[in] srcStride The stride in bytes of each row of source pixels.
-* @param[in] pDst The destination buffer. This must be 64byte aligned.
+* @param[in] pDst The destination buffer.
 * @param[in] dstStride The stride in bytes of each row of destination pixels.
 * @param[in] size The dimensions of the pixels.
 * @return Returns 1 if any pixels have changed, 0 otherwise.
@@ -552,8 +564,8 @@ VMX_API int VMX_GetThreads(VMX_INSTANCE* instance);
 VMX_API void VMX_SetThreads(VMX_INSTANCE* instance, int numThreads);
 
 VMX_API int VMX_Test(VMX_INSTANCE* instance, short* src, short* dst);
-//Private functions
-void VMX_ResetData(VMX_SLICE_DATA* s);
-void VMX_ResetStream(VMX_INSTANCE* instance);
 
+#ifdef __cplusplus
+}
+#endif
 

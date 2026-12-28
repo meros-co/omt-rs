@@ -24,6 +24,7 @@
 */
 #include "pch.h"
 #include "vmxcodec.h"
+#include "thread_tasks.h"
 #include <thread>
 #include <chrono>
 #include <iostream>
@@ -96,8 +97,8 @@ void VMX_ResetData(VMX_SLICE_DATA* s)
 	s->StreamPos = s->Stream;
 	s->BitsLeft = VMX_BITSSIZE;
 	s->Temp = 0;
-	buffer_t* si = (buffer_t*)s->StreamPos;
-	s->TempRead = VMX_BUFFERSWAP(*si);
+	memcpy(&s->TempRead, s->StreamPos, sizeof(buffer_t));
+	s->TempRead = VMX_BUFFERSWAP(s->TempRead);
 }
 
 void VMX_ResetStream(VMX_INSTANCE* instance)
@@ -229,6 +230,10 @@ VMX_API VMX_INSTANCE* VMX_Create(VMX_SIZE dimensions, VMX_PROFILE profile, VMX_C
 	instance->avx2 = 0;
 
 #if defined(X64)
+	//Require both AVX2 and BMI2 for the 256-bit path.
+	//That path only actually uses BMI1 + LZCNT (BEXTR in the entropy decoder, TZCNT when
+	//scanning AC runs). 
+	//Checking for BMI2 is simpler than an extra check for LZCNT, since hardly any CPUs are still in use that have BMI1, AVX2 and LZCNT without BMI2 anyway.
 	#if defined(__GNUC__)
 		if (__builtin_cpu_supports("avx2")) {
 			instance->avx2 = 1;
@@ -412,6 +417,11 @@ VMX_API VMX_INSTANCE* VMX_Create(VMX_SIZE dimensions, VMX_PROFILE profile, VMX_C
 	int dcLen = instance->Planes[0].Stride * VMX_SLICE_HEIGHT * 2;
 	int acLen = instance->Planes[0].Stride * VMX_SLICE_HEIGHT * 4;
 
+	//Each ac stream contains 0xFF to prevent any corrupt frames overflowing the buffer at the entropy stage
+	//The 2 bit code 11 is needed per pixel so (width * sliceHeight * planes) / 8 is enough
+	//MaxStreamLength is reduced by this amount so it can't be overwritten in VMX_LoadFrom
+	int protectionBytes = (instance->Planes[0].Stride * VMX_SLICE_HEIGHT * 4) >> 3;
+
 	int offsets[4] = { 0,0,0,0 };
 	int offsets16[4] = { 0,0,0,0 };
 	for (int i = 0; i < instance->SliceCount; i++)
@@ -421,7 +431,7 @@ VMX_API VMX_INSTANCE* VMX_Create(VMX_SIZE dimensions, VMX_PROFILE profile, VMX_C
 		instance->Slices[i]->AC.Stream = (BYTE*)_mm_malloc(acLen, VMX_ALIGNMENT);
 		instance->Slices[i]->AC.StreamLength = 0;
 		instance->Slices[i]->DC.StreamLength = 0;
-		instance->Slices[i]->AC.MaxStreamLength = acLen;
+		instance->Slices[i]->AC.MaxStreamLength = acLen - protectionBytes;
 		instance->Slices[i]->DC.MaxStreamLength = dcLen;
 		memset(instance->Slices[i]->DC.Stream, 0xFF, dcLen);
 		memset(instance->Slices[i]->AC.Stream, 0xFF, acLen);
@@ -525,7 +535,7 @@ VMX_API VMX_ERR VMX_LoadFrom(VMX_INSTANCE* instance, BYTE* data, int dataLen)
 			{
 				VMX_SLICE_DATA d = instance->Slices[i]->DC;
 				CHECKBUFF(4);
-				len = *(uint32_t*)b;
+				memcpy(&len, b, sizeof(uint32_t));
 				b += 4;
 				CHECKBUFF(len);
 				if (len > d.MaxStreamLength) return VMX_ERR_BUFFER_OVERFLOW;
@@ -540,7 +550,7 @@ VMX_API VMX_ERR VMX_LoadFrom(VMX_INSTANCE* instance, BYTE* data, int dataLen)
 				{
 					VMX_SLICE_DATA d = instance->Slices[i]->AC;
 					CHECKBUFF(4);
-					len = *(uint32_t*)b;
+					memcpy(&len, b, sizeof(uint32_t));
 					b += 4;
 					CHECKBUFF(len);
 					if (len > d.MaxStreamLength) return VMX_ERR_BUFFER_OVERFLOW;
@@ -564,6 +574,7 @@ VMX_API VMX_ERR VMX_LoadFrom(VMX_INSTANCE* instance, BYTE* data, int dataLen)
 	return VMX_ERR_OK;
 }
 
+extern "C" {
 VMX_API void VMX_DecodePlanePreview(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s)
 {
 	VMX_DecodePlanePreviewInternal(instance, pPlane, s);
@@ -577,6 +588,7 @@ VMX_API void VMX_DecodePlane(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLIC
 VMX_API void VMX_DecodePlane16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s)
 {
 	VMX_DecodePlaneInternal16(instance, pPlane, s);
+}
 }
 
 void VMX_DecodeSlices(VMX_INSTANCE* instance, int startIndex, int count)
@@ -1180,14 +1192,14 @@ VMX_API int VMX_GetEncodedPreviewLength(VMX_INSTANCE* instance)
 }
 VMX_API void VMX_BGRXToUYVY(BYTE* pSrc, int srcStride, BYTE* pDst, int dstStride, VMX_SIZE size)
 {
-	const ShortRGB* colorTable = RGB_YUV_709;
-	if (size.height < 720) colorTable = RGB_YUV_601;
+	const ByteBGRXVec* colorTable = RGB_YUV_709_VEC;
+	if (size.height < 720) colorTable = RGB_YUV_601_VEC;
 	VMX_BGRXToUYVYInternal(pSrc, srcStride, pDst, dstStride, size, colorTable);	
 }
 VMX_API int VMX_BGRXToUYVYConditional(BYTE* pSrc, BYTE* pSrcPrev, int srcStride, BYTE* pDst, int dstStride, VMX_SIZE size)
 {
-	const ShortRGB* colorTable = RGB_YUV_709;
-	if (size.height < 720) colorTable = RGB_YUV_601;
+	const ByteBGRXVec* colorTable = RGB_YUV_709_VEC;
+	if (size.height < 720) colorTable = RGB_YUV_601_VEC;
 	return VMX_BGRXToUYVYConditionalInternal(pSrc, pSrcPrev, srcStride, pDst, dstStride, size, colorTable);
 }
 VMX_API int VMX_GetThreads(VMX_INSTANCE* instance)
@@ -1208,9 +1220,9 @@ VMX_API void VMX_SetThreads(VMX_INSTANCE* instance, int numThreads)
 }
 VMX_API int VMX_SaveTo(VMX_INSTANCE* instance, BYTE* dst, int maxLen)
 {
-	if (!instance) return VMX_ERR_INVALID_INSTANCE;
-	if (!dst) return VMX_ERR_INVALID_PARAMETERS;
-	if (!maxLen) return VMX_ERR_INVALID_PARAMETERS;
+	if (!instance) return 0;
+	if (!dst) return 0;
+	if (!maxLen) return 0;
 
 	BYTE* b = dst;
 	BYTE* maxB = dst + maxLen;
@@ -1240,13 +1252,13 @@ VMX_API int VMX_SaveTo(VMX_INSTANCE* instance, BYTE* dst, int maxLen)
 		b[2] = slicecount;
 		b += 3;
 	}
-	int len = 0;
+	uint32_t len = 0;
 	for (int i = 0; i < slicecount; i++)
 	{
 		VMX_SLICE_DATA d = instance->Slices[i]->DC;
 		len = d.StreamPos - d.Stream;
 		CHECKBUFF_SAVE(len + 4);
-		*(uint32_t*)b = len;
+		memcpy(b, &len, sizeof(uint32_t));
 		b += 4;
 		memcpy(b, d.Stream, len);
 		b += len;
@@ -1256,7 +1268,7 @@ VMX_API int VMX_SaveTo(VMX_INSTANCE* instance, BYTE* dst, int maxLen)
 		VMX_SLICE_DATA d = instance->Slices[i]->AC;
 		len = d.StreamPos - d.Stream;
 		CHECKBUFF_SAVE(len + 4);
-		*(uint32_t*)b = len;
+		memcpy(b, &len, sizeof(uint32_t));
 		b += 4;
 		memcpy(b, d.Stream, len);
 		b += len;

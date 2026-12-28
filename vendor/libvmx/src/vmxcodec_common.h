@@ -25,6 +25,7 @@
 #pragma once
 #include "vmxcodec.h"
 #include <math.h>
+#include <stdlib.h>
 
 #define VMX_ALIGNMENT (64)
 #define VMX_BITSSIZE (64)
@@ -145,6 +146,12 @@ struct ShortRGB
 	short G;
 	short B;
 };
+struct ByteBGRXVec {
+	BYTE B1;	BYTE G1;	BYTE R1;	BYTE X1;
+	BYTE B2;	BYTE G2;	BYTE R2;	BYTE X2;
+	BYTE B3;	BYTE G3;	BYTE R3;	BYTE X3;
+	BYTE B4;	BYTE G4;	BYTE R4;	BYTE X4;
+};
 
 //BT709 (0.2126) (0.7152) (0.0722)
 // Y=
@@ -165,6 +172,12 @@ static const ShortRGB RGB_YUV_709[]
 	{-26,-86,112},
 	{112,-102,-10}
 };
+static const ByteBGRXVec RGB_YUV_709_VEC[]{
+	{16,157,47,0,16,157,47,0,16,157,47,0,16,157,47,0},
+	{112,(BYTE)-86,(BYTE)-26,0,112,(BYTE)-86,(BYTE)-26,0,112,(BYTE)-86,(BYTE)-26,0,112,(BYTE)-86,(BYTE)-26,0},
+	{(BYTE)-10,(BYTE)-102,112,0,(BYTE)-10,(BYTE)-102,112,0,(BYTE)-10,(BYTE)-102,112,0,(BYTE)-10,(BYTE)-102,112,0}
+};
+
 //INVERSE
 // R = Y + V * ((2*(1-0.2126))*(255/224))
 // G = Y - (((2*0.0722*(1-0.0722))/0.7152)*(255/224)) * U - (((2*0.2126*(1-0.2126))/0.7152)*(255/224)) * V
@@ -205,6 +218,11 @@ static const ShortRGB RGB_YUV_601[]
 	{66,129,25},
 	{-38,-74,112},
 	{112,-94,-18}
+};
+static const ByteBGRXVec RGB_YUV_601_VEC[]{
+	{25,129,66,0,25,129,66,0,25,129,66,0,25,129,66,0},
+	{112,(BYTE)-74,(BYTE)-38,0,112,(BYTE)-74,(BYTE)-38,0,112,(BYTE)-74,(BYTE)-38,0,112,(BYTE)-74,(BYTE)-38,0},
+	{(BYTE)-18,(BYTE)-94,112,0,(BYTE)-18,(BYTE)-94,112,0,(BYTE)-18,(BYTE)-94,112,0,(BYTE)-18,(BYTE)-94,112,0}
 };
 //INVERSE
 // R = Y + V * ((2*(1-0.299))*(255/224))
@@ -449,8 +467,8 @@ __declspec(align(16)) static const GolombLookup GolombLookupLut[] = {
 	{ \
 		data.BitsLeft = VMX_BITSSIZE; \
 		data.StreamPos += 8; \
-		buffer_t * s = (buffer_t *)data.StreamPos; \
-		data.TempRead = VMX_BUFFERSWAP(*s); \
+		memcpy(&data.TempRead, data.StreamPos, sizeof(buffer_t)); \
+		data.TempRead = VMX_BUFFERSWAP(data.TempRead); \
 	} \
 }
 #define GETBIT(data, val) \
@@ -472,8 +490,8 @@ __declspec(align(16)) static const GolombLookup GolombLookupLut[] = {
    { \
 		int n = (VMX_BITSSIZE - data.BitsLeft) >> 3; \
 		data.StreamPos += n; \
-		buffer_t * s = (buffer_t *)data.StreamPos; \
-		data.TempRead = VMX_BUFFERSWAP(*s); \
+		memcpy(&data.TempRead, data.StreamPos, sizeof(buffer_t)); \
+		data.TempRead = VMX_BUFFERSWAP(data.TempRead); \
 		data.BitsLeft += (n<<3); \
    } \
 }
@@ -584,8 +602,8 @@ if (termsToDecode > 0 && termsToDecode < 64) { \
 { \
 	if (data.BitsLeft < 33) { \
 		\
-			buffer_t* s = (buffer_t*)data.StreamPos; \
-			* s = VMX_BUFFERSWAP(data.Temp); \
+			buffer_t value = VMX_BUFFERSWAP(data.Temp); \
+			memcpy(data.StreamPos, &value, sizeof(buffer_t)); \
 			data.Temp <<= 32; \
 			data.StreamPos += 4; \
 			data.BitsLeft += 32; \
@@ -594,8 +612,8 @@ if (termsToDecode > 0 && termsToDecode < 64) { \
 
 #define EmitBitsMax(data) \
 { \
-	buffer_t* s = (buffer_t*)data.StreamPos; \
-	* s = VMX_BUFFERSWAP(data.Temp); \
+	buffer_t value = VMX_BUFFERSWAP(data.Temp); \
+	memcpy(data.StreamPos, &value, sizeof(buffer_t)); \
 	int bytes = (64 - data.BitsLeft) >> 3; \
 	data.Temp <<= (bytes * 8); \
 	data.StreamPos += bytes; \
@@ -621,7 +639,7 @@ if (termsToDecode > 0 && termsToDecode < 64) { \
 		zeroLut = GolombZeroCodeLut[nz]; \
 		pos += nz; \
 		data.BitsLeft -= zeroLut.length; \
-		data.Temp |= (zeroLut.value << data.BitsLeft); \
+		data.Temp |= (zeroLut.value << (data.BitsLeft & 63)); \
 }
 
 #define EncodeValue(data, input) { \
