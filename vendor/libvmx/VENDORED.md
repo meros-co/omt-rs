@@ -13,7 +13,7 @@ when its OMT code became omt-rs.
 
 ## Local patches
 
-Two, kept as small as possible so an upstream refresh is easy to re-apply:
+Three, kept as small as possible so an upstream refresh is easy to re-apply:
 
 - `src/thread_tasks.h` — both condition-variable waits gained predicates.
   `TaskLoop` read `running` outside the lock and then waited, so a
@@ -25,6 +25,11 @@ Two, kept as small as possible so an upstream refresh is easy to re-apply:
   code they hold takes two. A full stream of garbage still read past the
   buffer. They now follow the buffer instead of taking up its end, so the
   longest stream the codec takes (`MaxStreamLength`) is what it always was.
+- `src/vmxcodec_common.h`, `VMX_CreateAlignedStrideBuffer` — for a width that
+  isn't a multiple of 32 or 64 pixels the converters work in a buffer with
+  padded rows, and took a caller's stride that equals the padded one to mean
+  that there is no such buffer. The decoded picture was then never copied out,
+  the encoder read memory nobody had written, and the buffer leaked.
 
 To update: clone upstream at the desired commit, replace this directory's
 contents (keep this file), update the pinned commit above, and re-run the

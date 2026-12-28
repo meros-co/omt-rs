@@ -659,6 +659,8 @@ inline void VMX_CreateAlignedStrideBuffer(BYTE* src, int srcStride, VMX_SIZE src
 	{
 		while (w % alignment) w++;
 		s = w * bytesPerPixel;
+		//LOCAL PATCH (see VENDORED.md): an equal stride means "no copy" to the functions below.
+		if (s == srcStride) s += alignment * bytesPerPixel;
 		p = (BYTE*)malloc(s * srcSize.height);
 	}
 	*aligned = p;
