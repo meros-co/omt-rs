@@ -18,6 +18,7 @@ mod imp {
     use crate::shared::{CAT, SourceShared, running_time_now};
     use crate::srcprops::{self, SrcSettings};
     use omt::receive::{BlockingReceiver, Frame, ReceiverOptions};
+    use omt::protocol::video_flags;
     use omt::vmx::{DecodeFormat, VmxDecoder};
 
     struct Running {
@@ -288,6 +289,11 @@ mod imp {
             let running = guard.as_mut().ok_or(gst::FlowError::Flushing)?;
             running.caps_for = Some(key);
 
+            // A sender without alpha is opaque.
+            let decode = match decode {
+                DecodeFormat::Bgra if h.flags & video_flags::ALPHA == 0 => DecodeFormat::Bgrx,
+                other => other,
+            };
             running.decoder.set_color_space(h.color_space.into());
 
             let size = decode.frame_size(w, ht);

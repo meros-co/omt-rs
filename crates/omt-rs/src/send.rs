@@ -39,8 +39,12 @@ const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
 /// Uncompressed pixel layouts the sender can encode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PixelFormat {
-    /// 8-bit B, G, R, A per pixel. Alpha is not transmitted.
+    /// 8-bit B, G, R, A per pixel, sent without the alpha flag: receivers take
+    /// it as opaque.
     Bgra,
+    /// 8-bit B, G, R, A per pixel, the color not multiplied by alpha; sent with
+    /// the alpha flag so receivers can key on it.
+    BgraWithAlpha,
     /// 4:2:2 U Y V Y.
     Uyvy,
     /// UYVY followed by a full-resolution 8-bit alpha plane; sent with the
@@ -356,7 +360,7 @@ impl Sender {
         let encoder = self.encoder.as_mut().unwrap();
         let first_plane = stride.max(0) as usize * h.max(0) as usize;
         let size = match format {
-            PixelFormat::Bgra | PixelFormat::Uyvy => first_plane,
+            PixelFormat::Bgra | PixelFormat::BgraWithAlpha | PixelFormat::Uyvy => first_plane,
             PixelFormat::Uyva => first_plane + first_plane / 2,
         };
         if pixels.len() < size {
@@ -366,7 +370,7 @@ impl Sender {
             )));
         }
         let result = match format {
-            PixelFormat::Bgra => encoder.encode_bgra(pixels, stride),
+            PixelFormat::Bgra | PixelFormat::BgraWithAlpha => encoder.encode_bgra(pixels, stride),
             PixelFormat::Uyvy => encoder.encode_uyvy(pixels, stride),
             PixelFormat::Uyva => encoder.encode_uyva(pixels, stride),
         };
@@ -377,10 +381,9 @@ impl Sender {
         if len <= 0 {
             return Err(Error::Codec("VMX_SaveTo returned no data".into()));
         }
-        let flags = if format == PixelFormat::Uyva {
-            video_flags::ALPHA
-        } else {
-            0
+        let flags = match format {
+            PixelFormat::Uyva | PixelFormat::BgraWithAlpha => video_flags::ALPHA,
+            PixelFormat::Bgra | PixelFormat::Uyvy => 0,
         };
         let blob = self.video_blob(len as usize, flags, timestamp);
         Ok(self.broadcast(blob, FrameKind::Video))

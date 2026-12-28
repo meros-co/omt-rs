@@ -3,6 +3,9 @@
 
 use std::time::Duration;
 
+use omt::protocol::video_flags;
+use omt::receive::{BlockingReceiver, Frame, ReceiverOptions};
+
 use gst::prelude::*;
 
 fn init() {
@@ -139,6 +142,52 @@ fn bgra_with_alpha_round_trips() {
     check_errors(&receiver);
     receiver.set_state(gst::State::Null).unwrap();
     sender.set_state(gst::State::Null).unwrap();
+}
+
+/// BGRA goes out with the alpha flag and its alpha comes back. BGRx, which has
+/// none, goes out without the flag and comes back opaque.
+#[test]
+fn alpha_is_sent_when_the_input_has_it() {
+    init();
+    for (port, format, alpha) in [(9801, "BGRA", Some(0x40u8)), (9802, "BGRx", None)] {
+        let sender = pipeline(&format!(
+            "videotestsrc is-live=true pattern=solid-color foreground-color=0x405ac828 ! \
+             video/x-raw,format={format},width=320,height=180,framerate=25/1 ! \
+             omtvideosink omt-name=gst-alpha port={port} advertise=false"
+        ));
+        sender.set_state(gst::State::Playing).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+
+        let address = format!("127.0.0.1:{port}");
+        let mut receiver = BlockingReceiver::connect(&address, ReceiverOptions::default()).unwrap();
+        let flags = loop {
+            if let Frame::Video(v) = receiver.next_frame().unwrap() {
+                break v.header.flags;
+            }
+        };
+        assert_eq!(flags & video_flags::ALPHA != 0, alpha.is_some(), "{format}");
+
+        let receiver = pipeline(&format!(
+            "omtvideosrc source={address} alpha=true ! appsink name=v sync=false"
+        ));
+        receiver.set_state(gst::State::Playing).unwrap();
+        let v = receiver
+            .by_name("v")
+            .unwrap()
+            .downcast::<gst_app::AppSink>()
+            .unwrap();
+        let sample = pull(&v, "video");
+        let map = sample.buffer().unwrap().map_readable().unwrap();
+        let right = |px: &[u8]| alpha.map_or(px[3] == 255, |a| px[3].abs_diff(a) <= 2);
+        assert!(
+            map.as_slice().chunks(4).all(right),
+            "{format}: {:?}",
+            &map.as_slice()[..4]
+        );
+        check_errors(&receiver);
+        receiver.set_state(gst::State::Null).unwrap();
+        sender.set_state(gst::State::Null).unwrap();
+    }
 }
 
 /// The color space survives below HD, where GStreamer and the codec would

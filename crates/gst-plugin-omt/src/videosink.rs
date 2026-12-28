@@ -150,6 +150,7 @@ mod imp {
             let info = state.info.as_ref().ok_or(gst::FlowError::NotNegotiated)?;
             let format = match info.format() {
                 VideoFormat::Uyvy => PixelFormat::Uyvy,
+                VideoFormat::Bgra => PixelFormat::BgraWithAlpha,
                 _ => PixelFormat::Bgra,
             };
             let frame = gst_video::VideoFrameRef::from_buffer_ref_readable(buffer.as_ref(), info)
