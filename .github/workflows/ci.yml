@@ -30,6 +30,9 @@ jobs:
       # libvmx needs clang (-fdeclspec) on Linux; ubuntu-latest ships it.
       - name: Test
         run: cargo test -p omt-rs --all-targets
+      - name: Codec tests under the address sanitizer
+        if: runner.os == 'Linux'
+        run: bash scripts/test-codec-asan.sh
 
   # The official libomt, built from source, against omt-rs in both directions.
   interop:
