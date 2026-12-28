@@ -762,19 +762,22 @@ mod tests {
                 let fine = if layout.is_rgb() { 12 } else { 6 };
                 let near = |a: u8, b: u8| a.abs_diff(b) <= if whole { fine } else { 48 };
                 let want = smooth(x, y, interlaced);
-                let alpha_is = if layout == Layout::Bgrx { 255 } else { want[3] };
+                let alpha_ok = |a: u8| match layout {
+                    Layout::Bgrx => a == 255,
+                    _ => near(a, want[3]),
+                };
                 let got = if layout.is_rgb() {
                     let at = y * stride + x * 4;
                     [px[at], px[at + 1], px[at + 2], px[at + 3]]
                 } else {
                     let (luma, alpha) = layout.luma_alpha(px, stride, h, x, y);
                     let (u, v) = layout.chroma(px, stride, h, x, y);
-                    [luma, u, v, alpha.unwrap_or(alpha_is)]
+                    [luma, u, v, alpha.unwrap_or(want[3])]
                 };
                 // The same colors come out only in the layout they went in.
                 let rgb = matches!(source, Source::Bgra | Source::Bgrx);
                 let colors = layout.is_rgb() == rgb;
-                let ok = near(got[3], alpha_is)
+                let ok = alpha_ok(got[3])
                     && (!colors || (0..3).all(|c| near(got[c], want[c])));
                 assert!(
                     ok,
@@ -999,6 +1002,38 @@ mod tests {
         );
     }
 
+    /// A picture without alpha is opaque in every pixel, whatever alpha the
+    /// decoder's last picture had.
+    #[test]
+    fn a_picture_without_alpha_is_opaque_after_one_with_alpha() {
+        for (w, h, interlaced) in sizes() {
+            let frame = |source: Source, alpha: Option<u8>| {
+                let mut planes = source.smooth((w, h), interlaced);
+                if let Some(alpha) = alpha {
+                    planes[1].fill(alpha);
+                }
+                let mut enc = codec((w, h), VmxProfile::OmtHq, true);
+                source.encode(&mut enc, &planes, (w, h), w, interlaced)
+            };
+            let mut clear = frame(Source::Uyva, Some(0));
+            let mut without = frame(Source::Uyvy, None);
+            for &avx2 in PATHS {
+                let mut dec = codec((w, h), VmxProfile::Default, avx2);
+                let stride = w * 4;
+                dec.load_from(&mut clear).expect("load");
+                decode_guarded(&mut dec, Layout::Bgra, (w, h), stride);
+                dec.load_from(&mut without).expect("load");
+                let px = decode_guarded(&mut dec, Layout::Bgrx, (w, h), stride);
+                let wrong = px.chunks(4).position(|p| p[3] != 255);
+                assert_eq!(
+                    wrong.map(|n| (n / w, px[n * 4 + 3])),
+                    None,
+                    "{w}x{h}, interlaced {interlaced}, AVX2 {avx2}: first wrong row and its alpha"
+                );
+            }
+        }
+    }
+
     /// A picture below HD in either color space has the right colors when the
     /// decoder is told which one it is.
     #[test]
@@ -1026,7 +1061,8 @@ mod tests {
     }
 
     /// Encoded frames and decoded pictures of the path for processors without
-    /// AVX2, from and to every format, as one number. It is the one from when
+    /// AVX2, from and to every format, as one number. Apart from the alpha of
+    /// BGRX rows that `VMX_DecodeBGRX` used to miss, it is the one from when
     /// that path still counted zeros with lzcnt.
     #[cfg(target_arch = "x86_64")]
     #[test]
@@ -1063,7 +1099,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(hash, 0x9490_7C83_8FD6_B698, "{hash:#x}");
+        assert_eq!(hash, 0x9F74_D751_2783_BA52, "{hash:#x}");
     }
 
     #[test]

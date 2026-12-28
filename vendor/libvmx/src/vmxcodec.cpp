@@ -1140,7 +1140,8 @@ VMX_API VMX_ERR VMX_DecodeBGRX(VMX_INSTANCE* instance, BYTE* dst, int stride)
 	instance->ImageData = dst;
 	instance->ImageStride = stride;
 	instance->ImageFormat = VMX_IMAGE_BGRX;
-	int planeLen = instance->Planes[0].Stride * instance->Planes[0].Size.height;
+	//LOCAL PATCH (see VENDORED.md): an interlaced plane has rows up to the aligned height.
+	int planeLen = instance->Planes[0].Stride * instance->AlignedHeight;
 	memset(instance->Planes[3].Data, 255, planeLen);
 	VMX_DecodePlanes(instance);
 	return VMX_ERR_OK;

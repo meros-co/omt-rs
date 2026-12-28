@@ -12,7 +12,7 @@ by `crates/omt-rs/build.rs` via the `cc` crate; FFI wrapper at
 
 ## Local patches
 
-Seven, kept as small as possible so an upstream refresh is easy to re-apply:
+Eight, kept as small as possible so an upstream refresh is easy to re-apply:
 
 - `src/thread_tasks.h` — both condition-variable waits gained predicates.
   `TaskLoop` read `running` outside the lock and then waited, so a
@@ -42,10 +42,14 @@ Seven, kept as small as possible so an upstream refresh is easy to re-apply:
 - `src/vmxcodec_x86.cpp` — the path for processors without AVX2 counted zeros
   with `lzcnt`, which those run as `bsr`: other numbers, so wrong pictures. It
   uses `bsr` and `bsf` now, with 64 (or 32) for zero.
+- `src/vmxcodec.cpp`, `VMX_DecodeBGRX` — filled the alpha plane with 255 for as
+  many rows as the picture has. An interlaced 1080 picture uses 1088 rows, so
+  rows 1073, 1075, 1077 and 1079 kept the alpha of the last picture that had
+  one. It fills the aligned height now.
 
 ## Compiler flags on x86-64
 
-They are part of the last patch. `vmxcodec.cpp` and `vmxcodec_x86.cpp` run on
+They are part of the `vmxcodec_x86.cpp` patch. `vmxcodec.cpp` and `vmxcodec_x86.cpp` run on
 processors without AVX2, so they get AVX and nothing more (`-mavx`,
 `/arch:AVX`). Upstream's scripts give all files `-mavx2 -mlzcnt -mbmi`, and the
 compiler then puts instructions like `andn` and `bextr` into them, which crash
