@@ -124,6 +124,7 @@ static void DestroyTasks(ThreadTasks* tasks)
 			ThreadTask* task = tasks->tasks[i];
 			delete task;
 		}
+		delete[] tasks->tasks;
 		delete tasks;
 	}
 }

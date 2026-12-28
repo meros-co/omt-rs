@@ -13,7 +13,7 @@ when its OMT code became omt-rs.
 
 ## Local patches
 
-Five, kept as small as possible so an upstream refresh is easy to re-apply:
+Six, kept as small as possible so an upstream refresh is easy to re-apply:
 
 - `src/thread_tasks.h` — both condition-variable waits gained predicates.
   `TaskLoop` read `running` outside the lock and then waited, so a
@@ -39,6 +39,10 @@ Five, kept as small as possible so an upstream refresh is easy to re-apply:
 - `src/vmxcodec_common.h`, `VMX_CopyToAlignedStrideBuffer` — the padding of
   those rows gets encoded as well and was uninitialized memory. It repeats the
   row's last pixels now.
+- `src/thread_tasks.h`, `DestroyTasks` — frees the array of tasks too.
+
+The tests in `crates/omt-rs/src/vmx.rs` cover them, and
+`scripts/test-codec-asan.sh` runs those under the address sanitizer.
 
 To update: clone upstream at the desired commit, replace this directory's
 contents (keep this file), update the pinned commit above, and re-run the
