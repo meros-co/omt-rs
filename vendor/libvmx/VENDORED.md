@@ -13,13 +13,18 @@ when its OMT code became omt-rs.
 
 ## Local patches
 
-One, kept as small as possible so an upstream refresh is easy to re-apply:
+Two, kept as small as possible so an upstream refresh is easy to re-apply:
 
 - `src/thread_tasks.h` — both condition-variable waits gained predicates.
   `TaskLoop` read `running` outside the lock and then waited, so a
   `Destroy` landing in between lost its wake-up and `thread.join()` hung
   forever (seen as `VMX_SetThreads` deadlocking when a sender starts while
   other encoders run); `Join` could also return on a spurious wake-up.
+- `src/vmxcodec.cpp` — the 0xFF bytes that stop the decoder at the end of a
+  damaged AC stream were too few: upstream reserves one bit per pixel, and the
+  code they hold takes two. A full stream of garbage still read past the
+  buffer. They now follow the buffer instead of taking up its end, so the
+  longest stream the codec takes (`MaxStreamLength`) is what it always was.
 
 To update: clone upstream at the desired commit, replace this directory's
 contents (keep this file), update the pinned commit above, and re-run the
