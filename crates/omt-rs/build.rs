@@ -51,14 +51,11 @@ fn main() {
         core.file(src.join("vmxcodec_x86.cpp"));
         if msvc {
             // Upstream's baseline: every x64 CPU since Sandy Bridge has AVX.
-            // MSVC emits _lzcnt_u64 without needing a flag.
             core.flag("/arch:AVX");
         } else {
-            // vmxcodec_x86.cpp calls _lzcnt_u64, which GCC and clang only
-            // compile with the feature enabled (clang 18 rejects it outright;
-            // newer clang is lenient, which hid this). Upstream's own scripts
-            // pass -mlzcnt -mbmi for every unit.
-            core.flag("-mavx").flag("-mlzcnt").flag("-mbmi");
+            // Nothing beyond AVX: a processor without AVX2 has none of the
+            // LZCNT and BMI instructions (scripts/check-codec-cpu.sh).
+            core.flag("-mavx");
             core.flag("-include").flag(cpu_h.to_str().expect("UTF-8 path"));
         }
     }

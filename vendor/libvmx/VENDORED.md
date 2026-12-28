@@ -12,7 +12,7 @@ by `crates/omt-rs/build.rs` via the `cc` crate; FFI wrapper at
 
 ## Local patches
 
-Six, kept as small as possible so an upstream refresh is easy to re-apply:
+Seven, kept as small as possible so an upstream refresh is easy to re-apply:
 
 - `src/thread_tasks.h` — both condition-variable waits gained predicates.
   `TaskLoop` read `running` outside the lock and then waited, so a
@@ -39,9 +39,30 @@ Six, kept as small as possible so an upstream refresh is easy to re-apply:
   those rows gets encoded as well and was uninitialized memory. It repeats the
   row's last pixels now.
 - `src/thread_tasks.h`, `DestroyTasks` — frees the array of tasks too.
+- `src/vmxcodec_x86.cpp` — the path for processors without AVX2 counted zeros
+  with `lzcnt`, which those run as `bsr`: other numbers, so wrong pictures. It
+  uses `bsr` and `bsf` now, with 64 (or 32) for zero.
 
-The tests in `crates/omt-rs/src/vmx.rs` cover them, and
-`scripts/test-codec-asan.sh` runs those under the address sanitizer.
+## Compiler flags on x86-64
+
+They are part of the last patch. `vmxcodec.cpp` and `vmxcodec_x86.cpp` run on
+processors without AVX2, so they get AVX and nothing more (`-mavx`,
+`/arch:AVX`). Upstream's scripts give all files `-mavx2 -mlzcnt -mbmi`, and the
+compiler then puts instructions like `andn` and `bextr` into them, which crash
+there. Only `vmxcodec_avx2.cpp` gets those flags (`/arch:AVX2`).
+`scripts/check-codec-cpu.sh` looks for such instructions in the built library.
+
+A processor without AVX isn't supported: nothing checks for it, and the codec
+crashes on it.
+
+## Tests
+
+The tests in `crates/omt-rs/src/vmx.rs` cover the patches, and
+`scripts/test-codec-asan.sh` runs those under the address sanitizer. They
+encode every kind of picture the codec takes (BGRA, BGRX, UYVY, UYVA, YUY2,
+NV12, YV12, P216, PA16) and decode to every layout but the previews,
+progressive and interlaced, on both x86-64 paths. `VMX_EncodePlanar`, the
+preview decoders and the BGRX to UYVY converters aren't covered.
 
 To update: clone upstream at the desired commit, replace this directory's
 contents (keep this file), update the pinned commit above, and re-run the

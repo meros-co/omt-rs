@@ -32,6 +32,48 @@
 #endif
 #if defined(X64)
 
+//LOCAL PATCH (see VENDORED.md): this file is for processors without AVX2, which have no
+//lzcnt or tzcnt instruction either: they run lzcnt as bsr, which counts from the other end.
+#undef __lzcnt64
+#undef __lzcnt
+#undef _tzcnt_u64
+#define __lzcnt64 VMX_LeadingZeros64
+#define __lzcnt VMX_LeadingZeros32
+#define _tzcnt_u64 VMX_TrailingZeros64
+
+static inline uint64_t VMX_LeadingZeros64(uint64_t t)
+{
+#if defined(_MSC_VER)
+	unsigned long index;
+	return _BitScanReverse64(&index, t) ? 63 - index : 64;
+#else
+	return t ? __builtin_clzll(t) : 64;
+#endif
+}
+static inline uint32_t VMX_LeadingZeros32(uint32_t t)
+{
+#if defined(_MSC_VER)
+	unsigned long index;
+	return _BitScanReverse(&index, t) ? 31 - index : 32;
+#else
+	return t ? __builtin_clz(t) : 32;
+#endif
+}
+static inline uint64_t VMX_TrailingZeros64(uint64_t t)
+{
+#if defined(_MSC_VER)
+	unsigned long index;
+	return _BitScanForward64(&index, t) ? index : 64;
+#else
+	//__builtin_ctzll gives the bytes of tzcnt, which those processors run as bsf.
+	//Right as well, but this way the file has no such instruction at all.
+	if (!t) return 64;
+	uint64_t index;
+	__asm__("bsfq %1, %0" : "=r"(index) : "r"(t) : "cc");
+	return index;
+#endif
+}
+
 #define Get2MagSignV(input) { \
 	__m128i b = _mm_adds_epi16(input, input);  \
 	__m128i c = _mm_srai_epi16(input, 15);  \

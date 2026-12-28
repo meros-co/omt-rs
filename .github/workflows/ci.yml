@@ -33,6 +33,9 @@ jobs:
       - name: Codec tests under the address sanitizer
         if: runner.os == 'Linux'
         run: bash scripts/test-codec-asan.sh
+      - name: Codec instructions for processors without AVX2
+        if: runner.os == 'Linux'
+        run: bash scripts/check-codec-cpu.sh
 
   # The official libomt, built from source, against omt-rs in both directions.
   interop:
