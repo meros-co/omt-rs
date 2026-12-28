@@ -123,7 +123,7 @@ pub fn metadata_frame(xml: &str) -> Vec<u8> {
 
 /// Parses a frame body. `Ok(None)` for a frame to skip: a truncated audio
 /// frame, which some senders emit as a keep-alive, or a video frame with no
-/// picture (no size or no data), which no decoder can take.
+/// picture (no size or no data) or a size that no decoder can take.
 fn parse(header: &FrameHeader, body: Vec<u8>) -> Result<Option<Frame>, Error> {
     let meta_len = header.metadata_length as usize;
     match header.frame_type {
@@ -134,7 +134,11 @@ fn parse(header: &FrameHeader, body: Vec<u8>) -> Result<Option<Frame>, Error> {
             let video = VideoHeader::from_bytes(body[..VideoHeader::SIZE].try_into().unwrap());
             let body = Bytes::from(body);
             let data_end = body.len() - meta_len;
-            if video.width <= 0 || video.height <= 0 || data_end == VideoHeader::SIZE {
+            let (max_width, max_height) = crate::vmx::MAX_SIZE;
+            if !(1..=max_width).contains(&video.width)
+                || !(1..=max_height).contains(&video.height)
+                || data_end == VideoHeader::SIZE
+            {
                 return Ok(None);
             }
             Ok(Some(Frame::Video(VideoFrame {
@@ -583,6 +587,8 @@ mod tests {
         assert_eq!(read(320, 180, &[1, 2]), Some(vec![1, 2]));
         assert_eq!(read(0, 180, &[1, 2]), None);
         assert_eq!(read(320, 0, &[1, 2]), None);
+        assert_eq!(read(7680, 4320, &[1, 2]), Some(vec![1, 2]));
+        assert_eq!(read(65_535, 65_535, &[1, 2]), None);
         assert_eq!(read(320, 180, &[]), None);
     }
 

@@ -37,6 +37,9 @@ pub enum VmxColorSpace {
     Bt709 = 709,
 }
 
+/// The largest picture the codec takes (VMX_MAX_WIDTH and VMX_MAX_HEIGHT).
+pub(crate) const MAX_SIZE: (i32, i32) = (7680, 4320);
+
 /// VMX_ERR values from vmxcodec.h.
 pub const VMX_ERR_OK: c_int = 0;
 
@@ -186,19 +189,24 @@ pub enum DecodeFormat {
 impl DecodeFormat {
     /// Bytes for a `width` x `height` picture with tightly packed rows.
     pub fn frame_size(self, width: i32, height: i32) -> usize {
-        let px = (width.max(0) * height.max(0)) as usize;
+        self.buffer_size(self.stride(width), height)
+    }
+
+    /// Bytes for `height` rows of `stride` bytes (of the first plane; the
+    /// alpha plane's have half of that).
+    fn buffer_size(self, stride: i32, height: i32) -> usize {
+        let first = stride.max(0) as usize * height.max(0) as usize;
         match self {
-            Self::Bgra => px * 4,
-            Self::Uyvy => px * 2,
-            Self::Uyva => px * 3,
+            Self::Bgra | Self::Uyvy => first,
+            Self::Uyva => first + first / 2,
         }
     }
 
     /// Bytes per row of the first plane, tightly packed.
     pub fn stride(self, width: i32) -> i32 {
         match self {
-            Self::Bgra => width * 4,
-            Self::Uyvy | Self::Uyva => width * 2,
+            Self::Bgra => width.saturating_mul(4),
+            Self::Uyvy | Self::Uyva => width.saturating_mul(2),
         }
     }
 }
@@ -217,7 +225,7 @@ impl VmxDecoder {
     }
 
     /// Decodes one `width` x `height` VMX frame into `dst` (row stride
-    /// `stride` bytes for the first plane).
+    /// `stride` bytes for the first plane). `dst` has room for whole rows.
     pub fn decode(
         &mut self,
         vmx: &[u8],
@@ -228,7 +236,7 @@ impl VmxDecoder {
         stride: i32,
     ) -> Result<(), crate::Error> {
         let codec = |what: &str, e: i32| crate::Error::Codec(format!("VMX {what} failed ({e})"));
-        if dst.len() < format.frame_size(width, height) {
+        if stride < format.stride(width) || dst.len() < format.buffer_size(stride, height) {
             return Err(crate::Error::Codec(format!(
                 "output buffer too small for {width}x{height}"
             )));
@@ -334,6 +342,404 @@ mod tests {
         }
         let mae = sum as f64 / count as f64;
         assert!(mae < 3.0, "mean absolute error {mae:.2} is too high for HQ");
+    }
+
+    // The layouts the wrapper doesn't offer, which share its code.
+    unsafe extern "C" {
+        fn VMX_DecodeYUY2(instance: *mut c_void, dst: *mut c_uchar, stride: c_int) -> c_int;
+        fn VMX_DecodeP216(instance: *mut c_void, dst: *mut c_uchar, stride: c_int) -> c_int;
+        fn VMX_DecodePA16(instance: *mut c_void, dst: *mut c_uchar, stride: c_int) -> c_int;
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Layout {
+        Bgra,
+        Uyvy,
+        Uyva,
+        Yuy2,
+        P216,
+        Pa16,
+    }
+
+    impl Layout {
+        const ALL: [Self; 6] = [
+            Self::Bgra,
+            Self::Uyvy,
+            Self::Uyva,
+            Self::Yuy2,
+            Self::P216,
+            Self::Pa16,
+        ];
+
+        /// Bytes per row of the first plane, without padding.
+        fn row(self, w: usize) -> usize {
+            if self == Self::Bgra { w * 4 } else { w * 2 }
+        }
+
+        /// Bytes for rows of `stride`, the last one of each plane included.
+        fn size(self, stride: usize, h: usize) -> usize {
+            match self {
+                Self::Bgra | Self::Uyvy | Self::Yuy2 => stride * h,
+                Self::Uyva => stride * h + stride / 2 * h,
+                Self::P216 => stride * h * 2,
+                Self::Pa16 => stride * h * 3,
+            }
+        }
+
+        fn decode(self, vmx: &mut VmxInstance, dst: *mut u8, stride: usize) -> c_int {
+            let decode = match self {
+                Self::Bgra => VMX_DecodeBGRA,
+                Self::Uyvy => VMX_DecodeUYVY,
+                Self::Uyva => VMX_DecodeUYVA,
+                Self::Yuy2 => VMX_DecodeYUY2,
+                Self::P216 => VMX_DecodeP216,
+                Self::Pa16 => VMX_DecodePA16,
+            };
+            unsafe { decode(vmx.ptr, dst, stride as c_int) }
+        }
+
+        /// Luma, and alpha where there is one, of a pixel; not for BGRA.
+        fn luma_alpha(self, px: &[u8], stride: usize, h: usize, x: usize, y: usize) -> (u8, u8) {
+            let row = y * stride;
+            match self {
+                Self::Bgra => unreachable!(),
+                Self::Uyvy => (px[row + x * 2 + 1], 200),
+                Self::Uyva => (
+                    px[row + x * 2 + 1],
+                    px[stride * h + y * (stride / 2) + x],
+                ),
+                Self::Yuy2 => (px[row + x * 2], 200),
+                Self::P216 => (px[row + x * 2 + 1], 200),
+                Self::Pa16 => (px[row + x * 2 + 1], px[stride * h * 2 + row + x * 2 + 1]),
+            }
+        }
+
+        /// The chroma of a pixel's pair; not for BGRA.
+        fn chroma(self, px: &[u8], stride: usize, h: usize, x: usize, y: usize) -> (u8, u8) {
+            let at = y * stride + x / 2 * 4;
+            match self {
+                Self::Bgra => unreachable!(),
+                Self::Uyvy | Self::Uyva => (px[at], px[at + 2]),
+                Self::Yuy2 => (px[at + 1], px[at + 3]),
+                Self::P216 | Self::Pa16 => (px[stride * h + at + 1], px[stride * h + at + 3]),
+            }
+        }
+    }
+
+    /// Memory around a picture that nobody may write to.
+    const GUARD: usize = 1 << 16;
+
+    /// Decodes into a buffer of exactly the picture's size, and fails when the
+    /// memory around it changed.
+    fn decode_guarded(
+        vmx: &mut VmxInstance,
+        layout: Layout,
+        (w, h): (usize, usize),
+        stride: usize,
+    ) -> Vec<u8> {
+        let size = layout.size(stride, h);
+        let mut buf = vec![0xA5u8; size + 2 * GUARD];
+        assert_eq!(
+            layout.decode(vmx, buf[GUARD..].as_mut_ptr(), stride),
+            VMX_ERR_OK
+        );
+        let written = |part: &[u8]| part.iter().filter(|b| **b != 0xA5).count();
+        assert_eq!(
+            (written(&buf[..GUARD]), written(&buf[GUARD + size..])),
+            (0, 0),
+            "{layout:?} {w}x{h}, stride {stride}: bytes written before and after the picture"
+        );
+        // An allocation of its own too, for the address sanitizer.
+        let mut own = vec![0u8; size];
+        layout.decode(vmx, own.as_mut_ptr(), stride);
+        buf[GUARD..GUARD + size].to_vec()
+    }
+
+    /// Luma, U, V and alpha of the smooth test picture.
+    fn smooth(x: usize, y: usize) -> [u8; 4] {
+        [
+            (40 + x / 4 + y) as u8,
+            (90 + y / 2) as u8,
+            (170 - y / 2) as u8,
+            200,
+        ]
+    }
+
+    /// The smooth picture as UYVA with rows of `stride`; the padding is noise.
+    fn smooth_uyva(w: usize, h: usize, stride: usize) -> Vec<u8> {
+        let mut px = vec![0u8; stride * h + stride / 2 * h];
+        let mut random = Random(7);
+        px.iter_mut().for_each(|b| *b = random.next() as u8);
+        for y in 0..h {
+            for x in 0..w {
+                let [luma, u, v, a] = smooth(x, y);
+                px[y * stride + x * 2] = if x % 2 == 0 { u } else { v };
+                px[y * stride + x * 2 + 1] = luma;
+                px[stride * h + y * (stride / 2) + x] = a;
+            }
+        }
+        px
+    }
+
+    fn encoded_uyva(px: &mut [u8], (w, h): (usize, usize), stride: usize) -> Vec<u8> {
+        let mut enc = VmxInstance::new(
+            w as i32,
+            h as i32,
+            VmxProfile::OmtHq,
+            VmxColorSpace::Undefined,
+        )
+        .expect("VMX_Create");
+        enc.encode_uyva(px, stride as i32).expect("encode");
+        let mut packet = vec![0u8; w * h * 8 + 4096];
+        let n = enc.save_to(&mut packet);
+        assert!(n > 0, "{w}x{h}: nothing encoded");
+        packet.truncate(n as usize);
+        packet
+    }
+
+    fn assert_smooth(layout: Layout, px: &[u8], (w, h): (usize, usize), stride: usize) {
+        for y in 0..h {
+            for x in 0..w {
+                // The codec fills up the last blocks of a size that isn't a
+                // multiple of 8 (16 for the chroma), which shows in them.
+                let whole = x < w / 16 * 16 && y < h / 8 * 8;
+                let near = |a: u8, b: u8| a.abs_diff(b) <= if whole { 6 } else { 48 };
+                let [luma, u, v, a] = smooth(x, y);
+                let ok = if layout == Layout::Bgra {
+                    // The colors are checked in the 4:2:2 layouts.
+                    near(px[y * stride + x * 4 + 3], a)
+                } else {
+                    let (got, alpha) = layout.luma_alpha(px, stride, h, x, y);
+                    let (gu, gv) = layout.chroma(px, stride, h, x, y);
+                    near(got, luma) && near(alpha, a) && near(gu, u) && near(gv, v)
+                };
+                assert!(ok, "{layout:?} {w}x{h}, stride {stride}: wrong at {x},{y}");
+            }
+        }
+    }
+
+    /// Every even width, with rows as wide as the picture and with padding,
+    /// also as much as the codec's own rows have (a multiple of 32 or 64
+    /// pixels): the picture is right and nothing beside it is touched.
+    #[test]
+    fn every_width_and_stride_decodes_inside_its_buffer() {
+        for w in (16..=162).step_by(2) {
+            let h = [16, 18, 34, 48][w / 2 % 4];
+            let mut px = smooth_uyva(w, h, w * 2);
+            let mut packet = encoded_uyva(&mut px, (w, h), w * 2);
+            let mut dec = VmxInstance::new(
+                w as i32,
+                h as i32,
+                VmxProfile::Default,
+                VmxColorSpace::Undefined,
+            )
+            .expect("VMX_Create");
+            dec.load_from(&mut packet).expect("load");
+            for layout in Layout::ALL {
+                for aligned in [
+                    w,
+                    w.next_multiple_of(32),
+                    w.next_multiple_of(64),
+                    w + 64,
+                ] {
+                    let stride = layout.row(aligned);
+                    let px = decode_guarded(&mut dec, layout, (w, h), stride);
+                    assert_smooth(layout, &px, (w, h), stride);
+                }
+            }
+        }
+    }
+
+    /// The same for the encoder: padding beside the picture never gets in, and
+    /// neither do the rows of a slice that another thread is encoding.
+    #[test]
+    fn every_width_and_stride_encodes_the_same_picture() {
+        for w in (16..=162).step_by(2) {
+            let h = 162;
+            let tight = encoded_uyva(&mut smooth_uyva(w, h, w * 2), (w, h), w * 2);
+            for aligned in [
+                w,
+                w.next_multiple_of(32),
+                w.next_multiple_of(64),
+                w + 64,
+            ] {
+                let mut px = smooth_uyva(w, h, aligned * 2);
+                assert!(
+                    encoded_uyva(&mut px, (w, h), aligned * 2) == tight,
+                    "{w}x{h}: another frame with rows of {aligned} pixels"
+                );
+            }
+        }
+    }
+
+    /// The encoder test for BGRA, whose converter is another one.
+    #[test]
+    fn every_width_and_stride_encodes_the_same_bgra_picture() {
+        let h = 162;
+        for w in (16..=162).step_by(2) {
+            let encoded = |stride: usize| {
+                let mut random = Random(7);
+                let mut px: Vec<u8> = (0..stride * h).map(|_| random.next() as u8).collect();
+                for y in 0..h {
+                    for x in 0..w {
+                        let at = y * stride + x * 4;
+                        px[at..at + 4].copy_from_slice(&[x as u8, y as u8, 128, (x + y) as u8]);
+                    }
+                }
+                let mut enc = VmxInstance::new(
+                    w as i32,
+                    h as i32,
+                    VmxProfile::OmtHq,
+                    VmxColorSpace::Undefined,
+                )
+                .expect("VMX_Create");
+                enc.encode_bgra(&mut px, stride as i32).expect("encode");
+                let mut packet = vec![0u8; w * h * 8 + 4096];
+                let n = enc.save_to(&mut packet);
+                assert!(n > 0, "{w}x{h}: nothing encoded");
+                packet.truncate(n as usize);
+                packet
+            };
+            let tight = encoded(w * 4);
+            for aligned in [w, w.next_multiple_of(64), w + 64] {
+                assert!(
+                    encoded(aligned * 4) == tight,
+                    "{w}x{h}: another frame with rows of {aligned} pixels"
+                );
+            }
+        }
+    }
+
+    /// xorshift: the same damage on every run.
+    struct Random(u64);
+
+    impl Random {
+        fn next(&mut self) -> u64 {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            self.0
+        }
+
+        fn below(&mut self, n: usize) -> usize {
+            (self.next() % n as u64) as usize
+        }
+    }
+
+    /// Where each stream of an encoded frame starts and how long it is: the DC
+    /// streams of all slices, then the AC streams.
+    fn streams(packet: &[u8]) -> Vec<(usize, usize)> {
+        let mut at = if packet[0] == 3 { 5 } else { 3 };
+        let mut found = Vec::new();
+        while at < packet.len() {
+            let len = u32::from_le_bytes(packet[at..at + 4].try_into().unwrap()) as usize;
+            found.push((at + 4, len));
+            at += 4 + len;
+        }
+        assert_eq!(at, packet.len());
+        found
+    }
+
+    /// Frames that were damaged or cut off on the way: loading fails, or some
+    /// picture comes out, and no memory but the picture's is touched. The
+    /// address sanitizer (scripts/test-codec-asan.sh) sees reads as well.
+    #[test]
+    fn damaged_frames_stay_inside_their_buffers() {
+        let mut random = Random(0x9E37_79B9_7F4A_7C15);
+        for (w, h) in [(16, 16), (64, 32), (98, 34), (160, 48), (720, 480)] {
+            let mut px: Vec<u8> = (0..w * h * 3).map(|_| random.next() as u8).collect();
+            let whole = encoded_uyva(&mut px, (w, h), w * 2);
+            let parts = streams(&whole);
+            let mut dec = VmxInstance::new(
+                w as i32,
+                h as i32,
+                VmxProfile::Default,
+                VmxColorSpace::Undefined,
+            )
+            .expect("VMX_Create");
+            let mut loaded = 0;
+            for n in 0..if w == 720 { 60 } else { 400 } {
+                let mut packet = whole.clone();
+                match n % 6 {
+                    // Cut off.
+                    0 => packet.truncate(random.below(whole.len())),
+                    // Single bits and bytes.
+                    1 | 2 => {
+                        for _ in 0..1 + random.below(40) {
+                            let at = random.below(packet.len());
+                            packet[at] ^= 1 << random.below(8);
+                        }
+                    }
+                    // Whole streams of the same bits, the lengths intact.
+                    3 => {
+                        let fill = [0x00, 0xFF, 0x55, 0x80][random.below(4)];
+                        for (at, len) in &parts {
+                            packet[*at..at + len].fill(fill);
+                        }
+                    }
+                    // Streams of noise.
+                    4 => {
+                        for (at, len) in &parts {
+                            for b in &mut packet[*at..at + len] {
+                                *b = random.next() as u8;
+                            }
+                        }
+                    }
+                    // Streams as long as the codec takes, or shorter.
+                    _ => {
+                        let head = parts[0].0 - 4;
+                        packet.truncate(head);
+                        let fill = [0x00, 0xFF, 0x01][random.below(3)];
+                        for i in 0..parts.len() {
+                            let slot = w.next_multiple_of(8) * 16;
+                            let max = if i < parts.len() / 2 {
+                                slot * 2
+                            } else if random.below(2) == 0 {
+                                slot * 4
+                            } else {
+                                slot * 4 - slot * 4 / 8
+                            };
+                            let len = [max, max, random.below(max)][random.below(3)];
+                            packet.extend((len as u32).to_le_bytes());
+                            packet.resize(packet.len() + len, fill);
+                        }
+                    }
+                }
+                if dec.load_from(&mut packet).is_err() {
+                    continue;
+                }
+                loaded += 1;
+                for layout in Layout::ALL {
+                    decode_guarded(&mut dec, layout, (w, h), layout.row(w));
+                }
+            }
+            assert!(loaded > 20, "{w}x{h}: only {loaded} frames got that far");
+        }
+    }
+
+    /// Whatever size and stride a caller asks for, a buffer that is too small
+    /// for it is refused.
+    #[test]
+    fn a_buffer_too_small_for_its_stride_is_refused() {
+        let (w, h) = (64, 32);
+        let packet = encoded_uyva(&mut smooth_uyva(w, h, w * 2), (w, h), w * 2);
+        let (w, h) = (w as i32, h as i32);
+        let mut dec = VmxDecoder::new();
+        for format in [DecodeFormat::Bgra, DecodeFormat::Uyvy, DecodeFormat::Uyva] {
+            let tight = format.stride(w);
+            let mut dst = vec![0u8; format.frame_size(w, h)];
+            let mut decode = |stride, dst: &mut [u8]| dec.decode(&packet, w, h, format, dst, stride);
+            assert!(decode(tight, &mut dst).is_ok(), "{format:?}");
+            assert!(decode(tight + 2, &mut dst).is_err(), "{format:?}: padded");
+            assert!(decode(tight - 2, &mut dst).is_err(), "{format:?}: narrow");
+            let short = dst.len() - 1;
+            assert!(decode(tight, &mut dst[..short]).is_err(), "{format:?}: short");
+        }
+        assert_eq!(DecodeFormat::Bgra.frame_size(7680, 4320), 7680 * 4320 * 4);
+        assert_eq!(
+            DecodeFormat::Uyvy.frame_size(65_535, 65_535),
+            65_535 * 65_535 * 2
+        );
     }
 
     #[test]

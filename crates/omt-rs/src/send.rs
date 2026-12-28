@@ -345,8 +345,12 @@ impl Sender {
             self.encoder = Some(Self::encoder_for(&self.config)?);
         }
         let encoder = self.encoder.as_mut().unwrap();
-        let first_plane = (stride.max(0) * h.max(0)) as usize;
-        if pixels.len() < first_plane {
+        let first_plane = stride.max(0) as usize * h.max(0) as usize;
+        let size = match format {
+            PixelFormat::Bgra | PixelFormat::Uyvy => first_plane,
+            PixelFormat::Uyva => first_plane + first_plane / 2,
+        };
+        if pixels.len() < size {
             return Err(Error::Codec(format!(
                 "{} bytes is too small for a {w}x{h} frame",
                 pixels.len()
