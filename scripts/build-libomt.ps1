@@ -46,15 +46,19 @@ foreach ($repo in $commits.Keys) {
     if ($LASTEXITCODE -ne 0) { throw "git failed for $repo" }
 }
 
-# libvmx: cl inside a VS developer environment, as upstream's buildwinx64.cmd.
+# libvmx: cl inside a VS developer environment. As in upstream's project file,
+# only the AVX2 unit is compiled for AVX2: the others also run without it.
 $vswhere = Join-Path $installer "vswhere.exe"
 $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
 if (-not $vs) { throw "Visual Studio with the C++ tools is required." }
 $vcvars = Join-Path $vs "VC\Auxiliary\Build\vcvars64.bat"
 Push-Location (Join-Path $work "libvmx")
 try {
-    $cl = "cl /nologo /O2 /std:c++17 /EHsc /arch:AVX2 /LD src\vmxcodec_x86.cpp src\vmxcodec_avx2.cpp src\vmxcodec.cpp /Fe:libvmx.dll /link /DEF:exports.def"
-    cmd /c "`"$vcvars`" && $cl"
+    if (Test-Path "libvmx.dll") { Remove-Item "libvmx.dll" }
+    $cl = "cl /nologo /c /O2 /std:c++17 /EHsc"
+    cmd /c ("`"$vcvars`" && $cl /arch:AVX src\vmxcodec_x86.cpp src\vmxcodec.cpp" +
+        " && $cl /arch:AVX2 src\vmxcodec_avx2.cpp" +
+        " && link /nologo /DLL /DEF:exports.def /OUT:libvmx.dll vmxcodec_x86.obj vmxcodec.obj vmxcodec_avx2.obj")
     if (-not (Test-Path "libvmx.dll")) { throw "libvmx.dll was not produced" }
     Copy-Item "libvmx.dll" $Out -Force
 } finally { Pop-Location }
