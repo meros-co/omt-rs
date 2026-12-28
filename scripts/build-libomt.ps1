@@ -6,7 +6,8 @@
         $env:OMT_LIB_DIR = "target\libomt-ref"; cargo test --features interop --test interop
 
     Needs git, the .NET 10 SDK (NativeAOT) and Visual Studio's C++ tools.
-    Upstream publishes no binaries, so this is the only route.
+    Upstream publishes no binaries, so this is the only route. A commit that is
+    already in <Out>\_src isn't fetched.
 #>
 param([string]$Out = (Join-Path (Split-Path -Parent $PSScriptRoot) "target\libomt-ref"))
 $ErrorActionPreference = "Stop"
@@ -36,8 +37,11 @@ $commits = [ordered]@{
 foreach ($repo in $commits.Keys) {
     $dir = Join-Path $work $repo
     if (-not (Test-Path (Join-Path $dir ".git"))) { git init -q $dir }
-    git -C $dir fetch -q --depth 1 "https://github.com/openmediatransport/$repo.git" $commits[$repo]
-    if ($LASTEXITCODE -ne 0) { throw "git failed for $repo" }
+    git -C $dir rev-parse -q --verify "$($commits[$repo])^{commit}" | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        git -C $dir fetch -q --depth 1 "https://github.com/openmediatransport/$repo.git" $commits[$repo]
+        if ($LASTEXITCODE -ne 0) { throw "git failed for $repo" }
+    }
     git -C $dir checkout -q --force $commits[$repo]
     if ($LASTEXITCODE -ne 0) { throw "git failed for $repo" }
 }
