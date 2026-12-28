@@ -30,11 +30,24 @@ pub enum VmxProfile {
 
 /// VMX_COLORSPACE values from vmxcodec.h.
 #[repr(C)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum VmxColorSpace {
+    /// The codec takes BT.709 from 720 lines on and BT.601 below.
+    #[default]
     Undefined = 0,
     Bt601 = 601,
     Bt709 = 709,
+}
+
+/// From [`VideoHeader::color_space`](crate::protocol::VideoHeader::color_space).
+impl From<i32> for VmxColorSpace {
+    fn from(value: i32) -> Self {
+        match value {
+            601 => Self::Bt601,
+            709 => Self::Bt709,
+            _ => Self::Undefined,
+        }
+    }
 }
 
 /// The largest picture the codec takes (VMX_MAX_WIDTH and VMX_MAX_HEIGHT).
@@ -224,6 +237,7 @@ impl DecodeFormat {
 /// picture size changes.
 #[derive(Default)]
 pub struct VmxDecoder {
+    color_space: VmxColorSpace,
     instance: Option<(VmxInstance, i32, i32)>,
     scratch: Vec<u8>,
 }
@@ -231,6 +245,16 @@ pub struct VmxDecoder {
 impl VmxDecoder {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The color space of the following frames, which their header names
+    /// (`header.color_space.into()`). It matters for BGRA and BGRX only: the
+    /// other formats come out as they were sent.
+    pub fn set_color_space(&mut self, color_space: VmxColorSpace) {
+        if self.color_space != color_space {
+            self.color_space = color_space;
+            self.instance = None;
+        }
     }
 
     /// Decodes one `width` x `height` VMX frame into `dst` (row stride
@@ -252,7 +276,7 @@ impl VmxDecoder {
         }
         if !matches!(&self.instance, Some((_, w, h)) if *w == width && *h == height) {
             let inst =
-                VmxInstance::new(width, height, VmxProfile::Default, VmxColorSpace::Undefined)
+                VmxInstance::new(width, height, VmxProfile::Default, self.color_space)
                     .ok_or_else(|| crate::Error::Codec("VMX_Create failed".into()))?;
             self.instance = Some((inst, width, height));
         }
@@ -973,6 +997,32 @@ mod tests {
             DecodeFormat::Uyvy.frame_size(65_535, 65_535),
             65_535 * 65_535 * 2
         );
+    }
+
+    /// A picture below HD in either color space has the right colors when the
+    /// decoder is told which one it is.
+    #[test]
+    fn the_declared_color_space_gives_the_right_colors() {
+        let (w, h) = (64, 32);
+        let color = [40u8, 200, 90, 255];
+        for color_space in [VmxColorSpace::Bt601, VmxColorSpace::Bt709] {
+            let mut enc = VmxInstance::new(w, h, VmxProfile::OmtHq, color_space).unwrap();
+            let mut px = color.repeat((w * h) as usize);
+            enc.encode_bgra(&mut px, w * 4).expect("encode");
+            let packet = saved(&mut enc, (w as usize, h as usize));
+            let mut dec = VmxDecoder::new();
+            dec.set_color_space((color_space as i32).into());
+            for format in [DecodeFormat::Bgra, DecodeFormat::Bgrx] {
+                let mut dst = vec![0u8; format.frame_size(w, h)];
+                dec.decode(&packet, w, h, format, &mut dst, w * 4).expect("decode");
+                let right = |px: &[u8]| (0..3).all(|c| px[c].abs_diff(color[c]) <= 3);
+                assert!(
+                    dst.chunks(4).all(right),
+                    "{color_space:?} {format:?}: {:?}, not {color:?}",
+                    &dst[..4]
+                );
+            }
+        }
     }
 
     /// Encoded frames and decoded pictures of the path for processors without

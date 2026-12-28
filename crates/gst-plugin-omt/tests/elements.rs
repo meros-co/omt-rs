@@ -141,6 +141,51 @@ fn bgra_with_alpha_round_trips() {
     sender.set_state(gst::State::Null).unwrap();
 }
 
+/// The color space survives below HD, where GStreamer and the codec would
+/// guess BT.601, and the RGB picture gets its own colors back.
+#[test]
+fn the_color_space_is_carried_below_hd() {
+    init();
+    for (port, format, colorimetry) in [
+        (9795, "UYVY", "bt709"),
+        (9796, "UYVY", "bt601"),
+        (9797, "BGRA", "sRGB"),
+    ] {
+        let caps = format!(
+            "video/x-raw,format={format},colorimetry={colorimetry},\
+             width=320,height=180,framerate=25/1"
+        );
+        let sender = pipeline(&format!(
+            "videotestsrc is-live=true pattern=solid-color foreground-color=0xff5ac828 ! {caps} ! \
+             omtvideosink omt-name=gst-colors port={port} advertise=false"
+        ));
+        sender.set_state(gst::State::Playing).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let receiver = pipeline(&format!(
+            "omtvideosrc source=127.0.0.1:{port} alpha={} ! appsink name=v sync=false",
+            format == "BGRA"
+        ));
+        receiver.set_state(gst::State::Playing).unwrap();
+        let v = receiver
+            .by_name("v")
+            .unwrap()
+            .downcast::<gst_app::AppSink>()
+            .unwrap();
+        let sample = pull(&v, "video");
+        let info = gst_video::VideoInfo::from_caps(sample.caps().unwrap()).unwrap();
+        assert_eq!(info.colorimetry(), colorimetry.parse().unwrap(), "{caps}");
+        if format == "BGRA" {
+            let map = sample.buffer().unwrap().map_readable().unwrap();
+            let px = &map.as_slice()[(90 * 320 + 160) * 4..][..3];
+            let want = [40u8, 200, 90];
+            assert!((0..3).all(|c| px[c].abs_diff(want[c]) <= 4), "{px:?}, not {want:?}");
+        }
+        check_errors(&receiver);
+        receiver.set_state(gst::State::Null).unwrap();
+        sender.set_state(gst::State::Null).unwrap();
+    }
+}
+
 #[test]
 fn a_missing_source_errors_instead_of_hanging() {
     init();

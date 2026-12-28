@@ -9,13 +9,14 @@ mod imp {
 
     use gst::subclass::prelude::*;
     use gst_base::subclass::prelude::*;
-    use gst_video::VideoFormat;
+    use gst_video::{VideoColorMatrix, VideoFormat};
     use gst_video::prelude::*;
 
     use super::*;
     use crate::shared::{CAT, SinkShared};
     use crate::sinkprops::{self, SinkSettings, running_ticks};
     use omt::PixelFormat;
+    use omt::vmx::VmxColorSpace;
 
     struct State {
         shared: Arc<SinkShared>,
@@ -124,11 +125,21 @@ mod imp {
                 .as_mut()
                 .ok_or_else(|| gst::loggable_error!(CAT, "not started"))?;
             let fps = info.fps();
-            state.shared.sender.lock().unwrap().set_video_format(
+            let color_space = match (info.format(), info.colorimetry().matrix()) {
+                (VideoFormat::Uyvy, VideoColorMatrix::Bt601) => VmxColorSpace::Bt601,
+                (VideoFormat::Uyvy, VideoColorMatrix::Bt709) => VmxColorSpace::Bt709,
+                (VideoFormat::Uyvy, _) => VmxColorSpace::Undefined,
+                // The codec converts RGB itself.
+                _ => VmxColorSpace::Bt709,
+            };
+            let mut sender = state.shared.sender.lock().unwrap();
+            sender.set_video_format(
                 info.width() as i32,
                 info.height() as i32,
                 (fps.numer().max(1), fps.denom().max(1)),
             );
+            sender.set_color_space(color_space);
+            drop(sender);
             state.info = Some(info);
             Ok(())
         }

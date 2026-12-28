@@ -283,6 +283,15 @@ impl Sender {
         c.frame_rate = frame_rate;
     }
 
+    /// Changes the color space the pictures have and their header names.
+    /// Takes effect on the next frame.
+    pub fn set_color_space(&mut self, color_space: VmxColorSpace) {
+        if self.config.color_space != color_space {
+            self.config.color_space = color_space;
+            self.encoder = None;
+        }
+    }
+
     /// The TCP port receivers connect to.
     pub fn port(&self) -> u16 {
         self.port

@@ -145,18 +145,49 @@ impl LibOmt {
     }
 }
 
-fn gradient_bgra() -> Vec<u8> {
-    let mut px = vec![0u8; (W * H * 4) as usize];
-    for y in 0..H {
-        for x in 0..W {
-            let i = ((y * W + x) * 4) as usize;
-            px[i] = (x * 255 / W) as u8;
-            px[i + 1] = (y * 255 / H) as u8;
+/// The second width isn't a multiple of 32: for those the codec fills up its
+/// rows, and omt-rs' copy of it does that in another way than the official one.
+const SIZES: [(i32, i32); 2] = [(W, H), (720, 480)];
+
+fn gradient_bgra((w, h): (i32, i32)) -> Vec<u8> {
+    let mut px = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let i = ((y * w + x) * 4) as usize;
+            px[i] = (x * 255 / w) as u8;
+            px[i + 1] = (y * 255 / h) as u8;
             px[i + 2] = 96;
             px[i + 3] = 255;
         }
     }
     px
+}
+
+/// A decoded BGRA picture is the one that was sent, also in its last columns
+/// and rows: close on average there and as a whole, and no pixel far off.
+fn assert_same_picture(got: &[u8], stride: i32, want: &[u8], (w, h): (i32, i32)) {
+    let (w, h) = (w as usize, h as usize);
+    let error = |x: usize, y: usize| {
+        let got = &got[y * stride as usize + x * 4..][..3];
+        let want = &want[(y * w + x) * 4..][..3];
+        (0..3).map(move |c| u32::from(got[c].abs_diff(want[c])))
+    };
+    for (part, xs, ys) in [
+        ("whole picture", 0..w, 0..h),
+        ("last columns", w - 24..w, 0..h),
+        ("last rows", 0..w, h - 16..h),
+    ] {
+        let errors = ys.flat_map(|y| xs.clone().flat_map(move |x| error(x, y)));
+        let (mut sum, mut max, mut n) = (0, 0, 0);
+        for e in errors {
+            (sum, max, n) = (sum + e, max.max(e), n + 1);
+        }
+        let average = f64::from(sum) / f64::from(n);
+        assert!(
+            average < 2.0 && max < 16,
+            "{w}x{h}, {part}: off by {average:.2} on average, {max} at most"
+        );
+    }
 }
 
 #[test]
@@ -167,8 +198,10 @@ fn interop_with_the_official_libomt() {
     // unmaps the code, so dropping the library before this thread exits
     // crashes it (SIGSEGV) after every check has passed.
     let lib: &'static LibOmt = Box::leak(Box::new(LibOmt::load()));
-    our_sender_to_their_receiver(lib);
-    their_sender_to_our_receiver(lib);
+    for size in SIZES {
+        our_sender_to_their_receiver(lib, size);
+        their_sender_to_our_receiver(lib, size);
+    }
     tally_and_info_with_their_receiver(lib);
     tally_and_info_with_their_sender(lib);
     let shutdown: Option<Symbol<unsafe extern "C" fn()>> =
@@ -182,14 +215,14 @@ fn interop_with_the_official_libomt() {
 /// the check for two of the interop fixes: libomt opens separate video and
 /// audio connections and only gets the right frames on each if the sender
 /// honours per-connection subscriptions.
-fn our_sender_to_their_receiver(lib: &LibOmt) {
+fn our_sender_to_their_receiver(lib: &LibOmt, (w, h): (i32, i32)) {
     let create: Symbol<unsafe extern "C" fn(*const c_char, c_int, c_int, c_int) -> *mut c_void> =
         lib.sym(b"omt_receive_create\0");
     let receive: Symbol<unsafe extern "C" fn(*mut c_void, c_int, c_int) -> *mut MediaFrame> =
         lib.sym(b"omt_receive\0");
     let destroy: Symbol<unsafe extern "C" fn(*mut c_void)> = lib.sym(b"omt_receive_destroy\0");
 
-    let mut config = SenderConfig::new("omt-rs interop", W, H, (30, 1));
+    let mut config = SenderConfig::new("omt-rs interop", w, h, (30, 1));
     config.advertise = false;
     config.bind = Some(std::net::Ipv4Addr::LOCALHOST);
     let mut tx = Sender::new(config).expect("sender");
@@ -204,7 +237,7 @@ fn our_sender_to_their_receiver(lib: &LibOmt) {
     };
     assert!(!rx.is_null(), "omt_receive_create failed");
 
-    let src = gradient_bgra();
+    let src = gradient_bgra((w, h));
     let planar: Vec<f32> = (0..1600)
         .map(|i| if i < 800 { 0.5 } else { -0.5 })
         .collect();
@@ -213,7 +246,7 @@ fn our_sender_to_their_receiver(lib: &LibOmt) {
     let mut ts = 0i64;
     while !(got_video && got_audio) && Instant::now() < deadline {
         let mut px = src.clone();
-        tx.send_video(PixelFormat::Bgra, &mut px, W * 4, ts)
+        tx.send_video(PixelFormat::Bgra, &mut px, w * 4, ts)
             .unwrap();
         tx.send_audio(48_000, 2, &planar, ts).unwrap();
         ts += 333_333;
@@ -225,21 +258,12 @@ fn our_sender_to_their_receiver(lib: &LibOmt) {
             let f = unsafe { &*f };
             match f.frame_type {
                 FRAME_VIDEO => {
-                    assert_eq!((f.width, f.height), (W, H));
+                    assert_eq!((f.width, f.height), (w, h));
                     assert_eq!(f.codec, CODEC_BGRA);
                     let px = unsafe {
                         std::slice::from_raw_parts(f.data as *const u8, f.data_length as usize)
                     };
-                    let mid = (((H / 2) * f.stride) + (W / 2) * 4) as usize;
-                    let want = &src[((H / 2 * W + W / 2) * 4) as usize..][..3];
-                    for c in 0..3 {
-                        assert!(
-                            px[mid + c].abs_diff(want[c]) < 16,
-                            "pixel {:?} vs {:?}",
-                            &px[mid..mid + 3],
-                            want
-                        );
-                    }
+                    assert_same_picture(px, f.stride, &src, (w, h));
                     got_video = true;
                 }
                 FRAME_AUDIO => {
@@ -264,7 +288,7 @@ fn our_sender_to_their_receiver(lib: &LibOmt) {
 /// libomt sends; omt-rs receives and decodes. This is the check for the third
 /// interop fix: libomt ignores a subscribe that carries a trailing null, so it
 /// sends nothing unless omt-rs writes metadata exactly as libomt does.
-fn their_sender_to_our_receiver(lib: &LibOmt) {
+fn their_sender_to_our_receiver(lib: &LibOmt, (w, h): (i32, i32)) {
     let create: Symbol<unsafe extern "C" fn(*const c_char, c_int) -> *mut c_void> =
         lib.sym(b"omt_send_create\0");
     let send: Symbol<unsafe extern "C" fn(*mut c_void, *mut MediaFrame) -> c_int> =
@@ -281,7 +305,7 @@ fn their_sender_to_our_receiver(lib: &LibOmt) {
     rx.set_read_timeout(Some(Duration::from_millis(50)))
         .unwrap();
 
-    let mut src = gradient_bgra();
+    let mut src = gradient_bgra((w, h));
     let mut planar: Vec<f32> = vec![0.25; 1600];
     let (mut video, mut audio) = (None, None);
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -291,12 +315,12 @@ fn their_sender_to_our_receiver(lib: &LibOmt) {
             frame_type: FRAME_VIDEO,
             timestamp: ts,
             codec: CODEC_BGRA,
-            width: W,
-            height: H,
-            stride: W * 4,
+            width: w,
+            height: h,
+            stride: w * 4,
             frame_rate_n: 30,
             frame_rate_d: 1,
-            aspect_ratio: W as f32 / H as f32,
+            aspect_ratio: w as f32 / h as f32,
             color_space: COLOR_BT709,
             data: src.as_mut_ptr().cast(),
             data_length: src.len() as c_int,
@@ -327,20 +351,14 @@ fn their_sender_to_our_receiver(lib: &LibOmt) {
 
     let video = video.expect("omt-rs received no video from libomt");
     assert_eq!(&video.header.codec, b"VMX1");
-    assert_eq!((video.header.width, video.header.height), (W, H));
-    let mut out = vec![0u8; DecodeFormat::Bgra.frame_size(W, H)];
-    VmxDecoder::new()
-        .decode(&video.data, W, H, DecodeFormat::Bgra, &mut out, W * 4)
+    assert_eq!((video.header.width, video.header.height), (w, h));
+    let mut out = vec![0u8; DecodeFormat::Bgra.frame_size(w, h)];
+    let mut decoder = VmxDecoder::new();
+    decoder.set_color_space(video.header.color_space.into());
+    decoder
+        .decode(&video.data, w, h, DecodeFormat::Bgra, &mut out, w * 4)
         .expect("decode libomt's VMX");
-    let mid = ((H / 2 * W + W / 2) * 4) as usize;
-    for c in 0..3 {
-        assert!(
-            out[mid + c].abs_diff(src[mid + c]) < 16,
-            "pixel {:?} vs {:?}",
-            &out[mid..mid + 3],
-            &src[mid..mid + 3]
-        );
-    }
+    assert_same_picture(&out, w * 4, &src, (w, h));
     let audio = audio.expect("omt-rs received no audio from libomt");
     assert_eq!(
         (
@@ -419,7 +437,7 @@ fn tally_and_info_with_their_receiver(lib: &LibOmt) {
     assert!(!rx.is_null());
 
     // Keep frames flowing so libomt's connections come up and stay busy.
-    let src = gradient_bgra();
+    let src = gradient_bgra((W, H));
     let mut ts = 0i64;
     let mut pump = |tx: &mut Sender| {
         let mut px = src.clone();

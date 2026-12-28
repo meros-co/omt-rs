@@ -24,7 +24,7 @@ mod imp {
         receiver: BlockingReceiver,
         decoder: VmxDecoder,
         /// Width, height, framerate and format of the caps last set.
-        caps_for: Option<(i32, i32, i32, i32, VideoFormat)>,
+        caps_for: Option<(i32, i32, i32, i32, VideoFormat, i32)>,
     }
 
     pub struct OmtVideoSrc {
@@ -264,10 +264,18 @@ mod imp {
             };
             shared.count_video(video.timestamp, frame_ticks, video.data.len() as u64);
 
-            let key = (w, ht, fps_n, fps_d, format);
+            let key = (w, ht, fps_n, fps_d, format, h.color_space);
             if running.caps_for != Some(key) {
+                // The codec turns YUV into BGRA itself. Without a color space
+                // in the header, GStreamer goes by the size.
+                let colorimetry = match (format, h.color_space) {
+                    (VideoFormat::Uyvy, 601) => "bt601".parse().ok(),
+                    (VideoFormat::Uyvy, 709) => "bt709".parse().ok(),
+                    _ => None,
+                };
                 let info = gst_video::VideoInfo::builder(format, w as u32, ht as u32)
                     .fps(gst::Fraction::new(fps_n, fps_d))
+                    .colorimetry_if_some(colorimetry.as_ref())
                     .build()
                     .map_err(|_| gst::FlowError::NotNegotiated)?;
                 let caps = info.to_caps().map_err(|_| gst::FlowError::NotNegotiated)?;
@@ -279,6 +287,8 @@ mod imp {
             }
             let running = guard.as_mut().ok_or(gst::FlowError::Flushing)?;
             running.caps_for = Some(key);
+
+            running.decoder.set_color_space(h.color_space.into());
 
             let size = decode.frame_size(w, ht);
             let mut buffer = gst::Buffer::with_size(size).map_err(|_| gst::FlowError::Error)?;
