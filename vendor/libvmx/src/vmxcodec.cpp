@@ -1280,13 +1280,23 @@ VMX_API int VMX_SaveTo(VMX_INSTANCE* instance, BYTE* dst, int maxLen)
 	return len;
 }
 
+//LOCAL PATCH (see VENDORED.md): a picture or field can end within a row of 8x8 blocks. The rest
+//of those blocks repeats its last row, since what is there shows in the rows above.
+inline void VMX_FillLastBlocks(VMX_INSTANCE* instance, BYTE* data, int stride, VMX_SLICE_SET* s)
+{
+	int height = (instance->Format == VMX_FORMAT_INTERLACED) ? s->PixelSizeInterlaced.height : s->PixelSize.height;
+	for (int y = height; y & 7; y++) memcpy(data + y * stride, data + (height - 1) * stride, stride);
+}
+
 inline void VMX_EncodePlane(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s)
 {
+	VMX_FillLastBlocks(instance, pPlane->Data + s->Offset[pPlane->Index], pPlane->Stride, s);
 	VMX_EncodePlaneInternal(instance, pPlane, s);
 }
 
 inline void VMX_EncodePlane16(VMX_INSTANCE* instance, VMX_PLANE* pPlane, VMX_SLICE_SET* s)
 {
+	VMX_FillLastBlocks(instance, pPlane->Data + s->Offset16[pPlane->Index], pPlane->Stride * 2, s);
 	VMX_EncodePlaneInternal16(instance, pPlane, s);
 }
 

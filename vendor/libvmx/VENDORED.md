@@ -12,7 +12,7 @@ by `crates/omt-rs/build.rs` via the `cc` crate; FFI wrapper at
 
 ## Local patches
 
-Eight, kept as small as possible so an upstream refresh is easy to re-apply:
+Nine, kept as small as possible so an upstream refresh is easy to re-apply:
 
 - `src/thread_tasks.h` — both condition-variable waits gained predicates.
   `TaskLoop` read `running` outside the lock and then waited, so a
@@ -46,6 +46,12 @@ Eight, kept as small as possible so an upstream refresh is easy to re-apply:
   many rows as the picture has. An interlaced 1080 picture uses 1088 rows, so
   rows 1073, 1075, 1077 and 1079 kept the alpha of the last picture that had
   one. It fills the aligned height now.
+- `src/vmxcodec.cpp`, `VMX_FillLastBlocks` — a field of an interlaced 1080
+  picture has 540 rows, so it ends within its last 8x8 blocks, and the 4 rows
+  below it held whatever was in memory. That showed as ringing in the last 8
+  rows of the picture; progressive pictures whose height isn't a multiple of 8
+  had the same. Those rows repeat the last one now. Decoders cut them off as
+  before.
 
 ## Compiler flags on x86-64
 

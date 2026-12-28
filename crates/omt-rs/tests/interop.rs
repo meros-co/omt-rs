@@ -213,6 +213,7 @@ fn interop_with_the_official_libomt() {
         our_sender_to_their_receiver(lib, picture);
         their_sender_to_our_receiver(lib, picture);
     }
+    our_interlaced_sender_to_their_receiver(lib);
     tally_and_info_with_their_receiver(lib);
     tally_and_info_with_their_sender(lib);
     let shutdown: Option<Symbol<unsafe extern "C" fn()>> =
@@ -300,6 +301,85 @@ fn our_sender_to_their_receiver(lib: &LibOmt, picture: Picture) {
     unsafe { destroy(rx) };
     assert!(got_video, "libomt received no video from omt-rs");
     assert!(got_audio, "libomt received no audio from omt-rs");
+}
+
+/// The codec's encoder with its interlaced flag, which `Sender::send_video`
+/// has no use for.
+fn encoded_interlaced(px: &mut [u8], w: i32, h: i32) -> Vec<u8> {
+    #[repr(C)]
+    struct Size(c_int, c_int);
+    unsafe extern "C" {
+        fn VMX_Create(size: Size, profile: c_int, color_space: c_int) -> *mut c_void;
+        fn VMX_Destroy(vmx: *mut c_void);
+        fn VMX_EncodeBGRX(vmx: *mut c_void, src: *mut u8, stride: c_int, il: c_int) -> c_int;
+        fn VMX_SaveTo(vmx: *mut c_void, dst: *mut u8, len: c_int) -> c_int;
+    }
+    let mut out = vec![0; px.len()];
+    unsafe {
+        let vmx = VMX_Create(Size(w, h), omt::vmx::VmxProfile::OmtHq as c_int, 0);
+        assert!(!vmx.is_null());
+        assert_eq!(VMX_EncodeBGRX(vmx, px.as_mut_ptr(), w * 4, 1), 0);
+        let len = VMX_SaveTo(vmx, out.as_mut_ptr(), px.len() as c_int);
+        out.truncate(len as usize);
+        VMX_Destroy(vmx);
+    }
+    out
+}
+
+/// A field of 540 rows ends within the codec's blocks: libomt shows its last
+/// rows as well as the others.
+fn our_interlaced_sender_to_their_receiver(lib: &LibOmt) {
+    const W: usize = 1920;
+    const H: usize = 1080;
+    let create: Symbol<unsafe extern "C" fn(*const c_char, c_int, c_int, c_int) -> *mut c_void> =
+        lib.sym(b"omt_receive_create\0");
+    let receive: Symbol<unsafe extern "C" fn(*mut c_void, c_int, c_int) -> *mut MediaFrame> =
+        lib.sym(b"omt_receive\0");
+    let destroy: Symbol<unsafe extern "C" fn(*mut c_void)> = lib.sym(b"omt_receive_destroy\0");
+
+    let mut config = SenderConfig::new("omt-rs interlaced", W as i32, H as i32, (30, 1));
+    config.advertise = false;
+    config.bind = Some(std::net::Ipv4Addr::LOCALHOST);
+    let mut tx = Sender::new(config).expect("sender");
+    let address = CString::new(format!("omt://127.0.0.1:{}", tx.port())).unwrap();
+    let rx = unsafe { create(address.as_ptr(), FRAME_VIDEO, PREFERRED_BGRA, 0) };
+    assert!(!rx.is_null(), "omt_receive_create failed");
+
+    let mut src = gradient_bgra((W as i32, H as i32, None));
+    let packet = encoded_interlaced(&mut src, W as i32, H as i32);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut errors = None;
+    let mut ts = 0i64;
+    while errors.is_none() && Instant::now() < deadline {
+        tx.send_vmx(&packet, video_flags::INTERLACED, ts).unwrap();
+        ts += 333_333;
+        let f = unsafe { receive(rx, FRAME_VIDEO, 30) };
+        if f.is_null() {
+            continue;
+        }
+        let f = unsafe { &*f };
+        assert_eq!((f.width, f.height), (W as c_int, H as c_int));
+        assert_eq!(f.flags & video_flags::INTERLACED, video_flags::INTERLACED);
+        let px = unsafe {
+            std::slice::from_raw_parts(f.data as *const u8, f.data_length as usize)
+        };
+        // The largest error in the last rows and in the others.
+        let mut largest = [0; 2];
+        for y in 0..H {
+            let worst = &mut largest[usize::from(y < H - 16)];
+            let got = &px[y * f.stride as usize..][..W * 4];
+            for (at, (a, b)) in got.iter().zip(&src[y * W * 4..][..W * 4]).enumerate() {
+                if at % 4 != 3 {
+                    *worst = a.abs_diff(*b).max(*worst);
+                }
+            }
+        }
+        errors = Some(largest);
+    }
+    unsafe { destroy(rx) };
+    let [last, others] = errors.expect("libomt received no interlaced video from omt-rs");
+    eprintln!("interlaced 1080: off by {last} at most in the last rows, {others} in the others");
+    assert!(last <= others + 1, "{last} in the last rows, {others} in the others");
 }
 
 /// libomt sends; omt-rs receives and decodes. This is the check for the third

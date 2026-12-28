@@ -749,15 +749,13 @@ mod tests {
         stride: usize,
         interlaced: bool,
     ) {
-        // In a field for an interlaced picture.
-        let block = if interlaced { 16 } else { 8 };
         // Every row, but not every pixel of a tall one.
         let step = if h > 200 { 7 } else { 1 };
         for y in 0..h {
             for x in (0..w).step_by(step).chain([w - 1]) {
-                // The codec fills up the last blocks of a size that isn't a
+                // The codec fills up the last blocks of a width that isn't a
                 // multiple of 8 (16 for the chroma), which shows in them.
-                let whole = x < w / 16 * 16 && y < h / block * block;
+                let whole = x < w / 16 * 16;
                 // An error in the chroma is twice as large in blue.
                 let fine = if layout.is_rgb() { 12 } else { 6 };
                 let near = |a: u8, b: u8| a.abs_diff(b) <= if whole { fine } else { 48 };
@@ -1061,18 +1059,20 @@ mod tests {
     }
 
     /// Encoded frames and decoded pictures of the path for processors without
-    /// AVX2, from and to every format, as one number. Apart from the alpha of
-    /// BGRX rows that `VMX_DecodeBGRX` used to miss, it is the one from when
-    /// that path still counted zeros with lzcnt.
+    /// AVX2, from and to every format, as two numbers: of the pictures (or
+    /// fields) that end with a whole row of blocks, and of the others. Apart
+    /// from the alpha of BGRX rows that `VMX_DecodeBGRX` used to miss and from
+    /// the rows below a picture, they are those from when that path still
+    /// counted zeros with lzcnt.
     #[cfg(target_arch = "x86_64")]
     #[test]
     fn the_path_without_avx2_gives_the_same_frames_and_pictures() {
-        let mut hash = 0xCBF2_9CE4_8422_2325u64;
-        let mut add = |bytes: &[u8]| {
+        let mut hashes = [0xCBF2_9CE4_8422_2325u64; 2];
+        let add = |hash: &mut u64, bytes: &[u8]| {
             for b in bytes.chunks(8) {
                 let mut word = [0; 8];
                 word[..b.len()].copy_from_slice(b);
-                hash = (hash ^ u64::from_le_bytes(word))
+                *hash = (*hash ^ u64::from_le_bytes(word))
                     .wrapping_mul(0x0100_0000_01B3)
                     .rotate_left(29);
             }
@@ -1082,6 +1082,8 @@ mod tests {
         // One height of the three per width is enough here.
         let sizes = sizes().filter(|(w, h, il)| !il || INTERLACED[w / 2 % 3] == *h);
         for (w, h, interlaced) in sizes.chain(large) {
+            let rows = if interlaced { h / 2 } else { h };
+            let hash = &mut hashes[usize::from(rows % 8 != 0)];
             for noise in if h < 200 { &[0u64, 15, 255][..] } else { &[15] } {
                 for source in Source::ALL {
                     let mut planes = source.smooth((w, h), interlaced);
@@ -1090,16 +1092,20 @@ mod tests {
                     }
                     let mut enc = codec((w, h), VmxProfile::OmtHq, false);
                     let mut packet = source.encode(&mut enc, &planes, (w, h), w, interlaced);
-                    add(&packet);
+                    add(hash, &packet);
                     let mut dec = codec((w, h), VmxProfile::Default, false);
                     dec.load_from(&mut packet).expect("load");
                     for layout in Layout::ALL {
-                        add(&decode_guarded(&mut dec, layout, (w, h), layout.row(w)));
+                        add(hash, &decode_guarded(&mut dec, layout, (w, h), layout.row(w)));
                     }
                 }
             }
         }
-        assert_eq!(hash, 0x9F74_D751_2783_BA52, "{hash:#x}");
+        assert_eq!(
+            hashes,
+            [0x0D78_2598_68F9_CF44, 0x6403_1B84_8E98_34F0],
+            "{hashes:#x?}"
+        );
     }
 
     #[test]
