@@ -23,15 +23,14 @@ fn main() {
                     }
                     ServiceEvent::ServiceResolved(info) => println!(
                         "  ServiceResolved {} port={} addrs={:?}",
-                        info.get_fullname(),
-                        info.get_port(),
-                        info.get_addresses()
+                        info.fullname, info.port, info.addresses
                     ),
                     ServiceEvent::SearchStarted(s) => println!("  SearchStarted  {s}"),
                     ServiceEvent::SearchStopped(s) => println!("  SearchStopped  {s}"),
                     ServiceEvent::ServiceRemoved(ty, name) => {
                         println!("  ServiceRemoved {ty} {name}")
                     }
+                    _ => {}
                 }
             }
             Err(e) => {

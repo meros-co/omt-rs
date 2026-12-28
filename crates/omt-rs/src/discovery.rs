@@ -62,18 +62,10 @@ pub fn full_source_name(name: &str) -> String {
     format!("{machine} ({})", name.replace('.', ""))
 }
 
-/// The OMT source name of a resolved service, e.g. "HOST (Source)" — the
-/// instance label with the `._omt._tcp.local.` suffix stripped.
-fn instance_name(info: &ServiceInfo) -> String {
-    name_of(info.get_fullname())
-}
-
-/// The OMT source name in a service's full name.
+/// The OMT source name in a service's full name, e.g. "HOST (Source)": the
+/// instance label, without its escapes and the `._omt._tcp.local.` after it.
 fn name_of(full: &str) -> String {
-    full.strip_suffix(&format!(".{SERVICE_TYPE}"))
-        .unwrap_or(full)
-        .replace("\\ ", " ")
-        .replace("\\.", ".")
+    mdns_sd::instance_name_unescaped(full).replace("\\ ", " ")
 }
 
 /// An mDNS daemon on the chosen interface (see [`crate::net`]).
@@ -106,7 +98,7 @@ pub fn discover(timeout_ms: u64) -> Vec<String> {
     while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
         match rx.recv_timeout(remaining) {
             Ok(ServiceEvent::ServiceResolved(info)) => {
-                names.insert(instance_name(&info));
+                names.insert(name_of(&info.fullname));
             }
             Ok(_) => {}
             Err(_) => break,
@@ -152,7 +144,7 @@ pub fn watch(on_change: impl Fn(Vec<String>) + Send + 'static) -> Result<Watch, 
             while !flag.load(Ordering::Relaxed) {
                 match rx.recv_timeout(Duration::from_millis(250)) {
                     Ok(ServiceEvent::ServiceResolved(info)) => {
-                        names.insert(instance_name(&info));
+                        names.insert(name_of(&info.fullname));
                     }
                     Ok(ServiceEvent::ServiceRemoved(_, full)) => {
                         names.remove(&name_of(&full));
@@ -184,9 +176,9 @@ pub fn resolve(name: &str, timeout_ms: u64) -> Option<String> {
     while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
         match rx.recv_timeout(remaining) {
             Ok(ServiceEvent::ServiceResolved(info)) => {
-                if instance_name(&info) == name {
-                    let port = info.get_port();
-                    let addrs = info.get_addresses();
+                if name_of(&info.fullname) == name {
+                    let port = info.port;
+                    let addrs: Vec<IpAddr> = info.addresses.iter().map(|a| a.to_ip_addr()).collect();
                     if let Some(v4) = addrs.iter().find(|a| a.is_ipv4()) {
                         result = Some(format!("{v4}:{port}"));
                         break;
@@ -280,6 +272,12 @@ mod tests {
     fn source_names_carry_the_machine_and_lose_dots() {
         set_machine_name("studio-pc.local");
         assert_eq!(full_source_name("Program 1.0"), "STUDIO-PC (Program 10)");
+    }
+
+    #[test]
+    fn a_full_name_gives_the_source_name() {
+        assert_eq!(name_of("STUDIO-PC (Program)._omt._tcp.local."), "STUDIO-PC (Program)");
+        assert_eq!(name_of("STUDIO-PC (Program 1\\.0)._omt._tcp.local."), "STUDIO-PC (Program 1.0)");
     }
 
     #[test]

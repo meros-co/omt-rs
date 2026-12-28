@@ -26,7 +26,7 @@ interop = ["dep:libloading"]
 [dependencies]
 bytes = "1"
 log = "0.4"
-mdns-sd = "0.11"
+mdns-sd = "0.22"
 tokio = { version = "1", features = ["net", "io-util", "rt", "time"], optional = true }
 libloading = { version = "0.8", optional = true }
 
