@@ -13,7 +13,7 @@ when its OMT code became omt-rs.
 
 ## Local patches
 
-Three, kept as small as possible so an upstream refresh is easy to re-apply:
+Five, kept as small as possible so an upstream refresh is easy to re-apply:
 
 - `src/thread_tasks.h` — both condition-variable waits gained predicates.
   `TaskLoop` read `running` outside the lock and then waited, so a
@@ -30,6 +30,15 @@ Three, kept as small as possible so an upstream refresh is easy to re-apply:
   padded rows, and took a caller's stride that equals the padded one to mean
   that there is no such buffer. The decoded picture was then never copied out,
   the encoder read memory nobody had written, and the buffer leaked.
+- `src/vmxcodec_common.h` (`VMX_LAST_ROW`), `src/vmxcodec_x86.cpp` and
+  `src/vmxcodec_arm.cpp` (`VMX_UYVYToPlanar`, `VMX_YUY2ToPlanar`,
+  `VMX_BGRAToYUV4224`) — these write whole vectors, up to 24 pixels past a row
+  whose width isn't a multiple of 32. After a slice's last row those are the
+  next slice's first pixels, which another thread may be encoding. The last
+  row now goes through a buffer of its own.
+- `src/vmxcodec_common.h`, `VMX_CopyToAlignedStrideBuffer` — the padding of
+  those rows gets encoded as well and was uninitialized memory. It repeats the
+  row's last pixels now.
 
 To update: clone upstream at the desired commit, replace this directory's
 contents (keep this file), update the pinned commit above, and re-run the

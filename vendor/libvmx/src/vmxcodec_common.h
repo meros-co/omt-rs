@@ -650,6 +650,14 @@ if (termsToDecode > 0 && termsToDecode < 64) { \
 }
 
 
+//LOCAL PATCH (see VENDORED.md): the converters to planes write whole vectors, up to 24 pixels
+//more than a plane's row has. In the last row of a slice that is the first row of the next one,
+//which another thread may be encoding: so that row goes through here.
+struct VMX_LAST_ROW
+{
+	BYTE Data[4][VMX_MAX_WIDTH + 64];
+};
+
 inline void VMX_CreateAlignedStrideBuffer(BYTE* src, int srcStride, VMX_SIZE srcSize, BYTE** aligned, int* alignedStride, int alignment, int bytesPerPixel)
 {
 	int w = srcSize.width;
@@ -694,7 +702,10 @@ inline void VMX_CopyToAlignedStrideBuffer(BYTE* aligned, int alignedStride, BYTE
 		BYTE* pDst = aligned;
 		for (int y = 0; y < srcSize.height; y++)
 		{
-			memcpy(pDst, srcBuffer, srcSize.width * bytesPerPixel);
+			int len = srcSize.width * bytesPerPixel;
+			memcpy(pDst, srcBuffer, len);
+			//LOCAL PATCH (see VENDORED.md): the padding is encoded too, so it repeats the last pixels.
+			for (int x = len; x < alignedStride; x++) pDst[x] = pDst[x - 4];
 			srcBuffer += srcStride;
 			pDst += alignedStride;
 		}

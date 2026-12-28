@@ -1894,8 +1894,14 @@ void VMX_YUY2ToPlanar(BYTE* src, int srcStride, BYTE* ydst, int ystride, BYTE* u
 
 	__m128i yShuffle = _mm_set_epi8(15, 11, 7, 3, 13, 9, 5, 1, 14, 12, 10, 8, 6, 4, 2, 0);
 
+	VMX_LAST_ROW lastRow; //LOCAL PATCH (see VENDORED.md)
 	for (int y = 0; y < size.height; y++)
 	{
+		if (y == size.height - 1) {
+			pY = lastRow.Data[0];
+			pU = lastRow.Data[1];
+			pV = lastRow.Data[2];
+		}
 		for (int x = 0; x < (size.width * 2); x += 64)
 		{
 			__m128i uyvy1 = _mm_loadu_si128((__m128i*) & pSrc[x]); //Combined uy/vy pairs
@@ -1926,6 +1932,11 @@ void VMX_YUY2ToPlanar(BYTE* src, int srcStride, BYTE* ydst, int ystride, BYTE* u
 			_mm_storeu_si128((__m128i*) & pV[0], v);
 			pU += 16;
 			pV += 16;
+		}
+		if (y == size.height - 1) {
+			memcpy(ydst, lastRow.Data[0], ystride);
+			memcpy(udst, lastRow.Data[1], ustride);
+			memcpy(vdst, lastRow.Data[2], vstride);
 		}
 		ydst += ystride;
 		udst += ustride;
@@ -1969,8 +1980,14 @@ void VMX_UYVYToPlanar(BYTE* src, int srcStride, BYTE* ydst, int ystride, BYTE* u
 
 	__m128i yShuffle = _mm_set_epi8(14, 10, 6, 2, 12, 8, 4, 0, 15, 13, 11, 9, 7, 5, 3, 1);
 
+	VMX_LAST_ROW lastRow; //LOCAL PATCH (see VENDORED.md)
 	for (int y = 0; y < size.height; y++)
 	{
+		if (y == size.height - 1) {
+			pY = lastRow.Data[0];
+			pU = lastRow.Data[1];
+			pV = lastRow.Data[2];
+		}
 		for (int x = 0; x < (size.width * 2); x += 64)
 		{
 			__m128i uyvy1 = _mm_loadu_si128((__m128i*) & pSrc[x]); //Combined uy/vy pairs
@@ -2001,6 +2018,11 @@ void VMX_UYVYToPlanar(BYTE* src, int srcStride, BYTE* ydst, int ystride, BYTE* u
 			_mm_storeu_si128((__m128i*) & pV[0], v);
 			pU += 16;
 			pV += 16;
+		}
+		if (y == size.height - 1) {
+			memcpy(ydst, lastRow.Data[0], ystride);
+			memcpy(udst, lastRow.Data[1], ustride);
+			memcpy(vdst, lastRow.Data[2], vstride);
 		}
 		ydst += ystride;
 		udst += ustride;
@@ -3554,8 +3576,15 @@ void VMX_BGRAToYUV4224(BYTE* pSrc, int srcStride, BYTE* pDstY, int iStrideY, BYT
 	BYTE* pU = pDstU;
 	BYTE* pV = pDstV;
 	BYTE* pA = pDstA;
+	VMX_LAST_ROW lastRow; //LOCAL PATCH (see VENDORED.md)
 	for (int y = 0; y < height; y++)
 	{
+		if (y == height - 1) {
+			pY = lastRow.Data[0];
+			pU = lastRow.Data[1];
+			pV = lastRow.Data[2];
+			pA = lastRow.Data[3];
+		}
 		for (int x = 0; x < width; x += 16)
 		{
 			VMX_ConvertBGRABlock(mInput, pY, pU, pV, pA, colorTables[0], colorTables[1], colorTables[2]);
@@ -3564,6 +3593,12 @@ void VMX_BGRAToYUV4224(BYTE* pSrc, int srcStride, BYTE* pDstY, int iStrideY, BYT
 			pU += 8;
 			pV += 8;
 			pA += 16;
+		}
+		if (y == height - 1) {
+			memcpy(pDstY, lastRow.Data[0], iStrideY);
+			memcpy(pDstU, lastRow.Data[1], iStrideU);
+			memcpy(pDstV, lastRow.Data[2], iStrideV);
+			memcpy(pDstA, lastRow.Data[3], iStrideA);
 		}
 		aSrc += alignedStride;
 		mInput = (__m128i*)aSrc;
