@@ -49,6 +49,7 @@ unsafe extern "C" {
     fn VMX_LoadFrom(instance: *mut c_void, data: *mut c_uchar, data_len: c_int) -> c_int;
     fn VMX_SaveTo(instance: *mut c_void, dst: *mut c_uchar, max_len: c_int) -> c_int;
     fn VMX_DecodeBGRA(instance: *mut c_void, dst: *mut c_uchar, stride: c_int) -> c_int;
+    fn VMX_DecodeBGRX(instance: *mut c_void, dst: *mut c_uchar, stride: c_int) -> c_int;
     fn VMX_DecodeUYVY(instance: *mut c_void, dst: *mut c_uchar, stride: c_int) -> c_int;
     fn VMX_DecodeUYVA(instance: *mut c_void, dst: *mut c_uchar, stride: c_int) -> c_int;
     fn VMX_EncodeBGRA(
@@ -143,6 +144,11 @@ impl VmxInstance {
         if err == VMX_ERR_OK { Ok(()) } else { Err(err) }
     }
 
+    pub fn decode_bgrx(&mut self, dst: &mut [u8], stride: i32) -> Result<(), i32> {
+        let err = unsafe { VMX_DecodeBGRX(self.ptr, dst.as_mut_ptr(), stride) };
+        if err == VMX_ERR_OK { Ok(()) } else { Err(err) }
+    }
+
     pub fn decode_uyvy(&mut self, dst: &mut [u8], stride: i32) -> Result<(), i32> {
         let err = unsafe { VMX_DecodeUYVY(self.ptr, dst.as_mut_ptr(), stride) };
         if err == VMX_ERR_OK { Ok(()) } else { Err(err) }
@@ -178,8 +184,11 @@ impl Drop for VmxInstance {
 /// Output layouts for [`VmxDecoder`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DecodeFormat {
-    /// 8-bit B, G, R, A per pixel; 4 bytes per pixel.
+    /// 8-bit B, G, R, A per pixel; 4 bytes per pixel. For frames that have
+    /// alpha; without it, that byte is leftovers of earlier frames.
     Bgra,
+    /// B, G, R and 255 per pixel; 4 bytes per pixel.
+    Bgrx,
     /// 4:2:2 U Y V Y; 2 bytes per pixel.
     Uyvy,
     /// UYVY then a full-resolution alpha plane; 3 bytes per pixel in total.
@@ -197,7 +206,7 @@ impl DecodeFormat {
     fn buffer_size(self, stride: i32, height: i32) -> usize {
         let first = stride.max(0) as usize * height.max(0) as usize;
         match self {
-            Self::Bgra | Self::Uyvy => first,
+            Self::Bgra | Self::Bgrx | Self::Uyvy => first,
             Self::Uyva => first + first / 2,
         }
     }
@@ -205,7 +214,7 @@ impl DecodeFormat {
     /// Bytes per row of the first plane, tightly packed.
     pub fn stride(self, width: i32) -> i32 {
         match self {
-            Self::Bgra => width.saturating_mul(4),
+            Self::Bgra | Self::Bgrx => width.saturating_mul(4),
             Self::Uyvy | Self::Uyva => width.saturating_mul(2),
         }
     }
@@ -255,6 +264,7 @@ impl VmxDecoder {
             .map_err(|e| codec("load", e))?;
         match format {
             DecodeFormat::Bgra => inst.decode_bgra(dst, stride),
+            DecodeFormat::Bgrx => inst.decode_bgrx(dst, stride),
             DecodeFormat::Uyvy => inst.decode_uyvy(dst, stride),
             DecodeFormat::Uyva => inst.decode_uyva(dst, stride),
         }
