@@ -14,6 +14,10 @@ use mdns_sd::{ServiceDaemon, ServiceEvent, ServiceInfo};
 
 const SERVICE_TYPE: &str = "_omt._tcp.local.";
 
+/// The longest name a service can have, in bytes (RFC 6763 section 4.1.1).
+/// A longer one can't be advertised.
+const MAX_NAME: usize = 63;
+
 /// This device's name, as it should appear in an OMT source name. Set it at
 /// startup where the OS hostname is unusable - on Android `gethostname()`
 /// returns "localhost" - or to match the name another protocol (NDI) uses.
@@ -27,6 +31,7 @@ pub fn set_advertised_host_prefix(prefix: &str) {
     let cleaned: String = prefix
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || *c == '-')
+        .take(MAX_NAME - "-65535".len())
         .collect();
     *HOST_PREFIX.lock().unwrap() = (!cleaned.is_empty()).then_some(cleaned);
 }
@@ -45,6 +50,9 @@ pub fn set_machine_name(name: &str) {
 /// silently DISCARDS a bare-named record - it can never appear in its source
 /// list. Dots are stripped from the label exactly as libomt does, because
 /// Windows DNS-SD rejects them.
+///
+/// A name that would be longer than the 63 bytes mDNS allows is shortened:
+/// the source's name first, as libomt does, then the machine's.
 pub fn full_source_name(name: &str) -> String {
     let machine = MACHINE_NAME
         .lock()
@@ -59,7 +67,26 @@ pub fn full_source_name(name: &str) -> String {
         })
         .unwrap_or_else(|| "OMT".to_string());
     let machine = machine.split('.').next().unwrap_or("OMT").to_uppercase();
-    format!("{machine} ({})", name.replace('.', ""))
+    fit(&machine, &name.replace('.', ""))
+}
+
+/// `machine (name)` within [`MAX_NAME`]. The name gives way down to 16 bytes,
+/// so that a long machine name doesn't make all its sources look the same.
+fn fit(machine: &str, name: &str) -> String {
+    const ROOM: usize = MAX_NAME - " ()".len();
+    let name = start(name, ROOM.saturating_sub(machine.len()).max(16));
+    let machine = start(machine, ROOM - name.len());
+    format!("{machine} ({name})")
+}
+
+/// The first `max` bytes of `s` at most, without half a character or a space
+/// at the end.
+fn start(s: &str, max: usize) -> &str {
+    if s.len() <= max {
+        return s;
+    }
+    let end = (0..=max).rev().find(|&i| s.is_char_boundary(i)).unwrap_or(0);
+    s[..end].trim_end()
 }
 
 /// The OMT source name in a service's full name, e.g. "HOST (Source)": the
@@ -272,6 +299,22 @@ mod tests {
     fn source_names_carry_the_machine_and_lose_dots() {
         set_machine_name("studio-pc.local");
         assert_eq!(full_source_name("Program 1.0"), "STUDIO-PC (Program 10)");
+    }
+
+    #[test]
+    fn long_names_are_shortened_to_what_mdns_carries() {
+        let as_it_is = format!("{} ({})", "M".repeat(30), "n".repeat(30));
+        assert_eq!(fit(&"M".repeat(30), &"n".repeat(30)), as_it_is);
+        // The source's name first, without a space left at its end.
+        assert_eq!(fit("STUDIO-PC", &"n".repeat(60)), format!("STUDIO-PC ({})", "n".repeat(51)));
+        assert_eq!(fit("STUDIO-PC", &format!("{} end", "n".repeat(50))), format!("STUDIO-PC ({})", "n".repeat(50)));
+        // Then the machine's.
+        assert_eq!(fit(&"M".repeat(70), "Camera 1"), format!("{} (Camera 1)", "M".repeat(52)));
+        assert_eq!(fit(&"M".repeat(70), &"n".repeat(70)), format!("{} ({})", "M".repeat(44), "n".repeat(16)));
+        // Whole characters only.
+        let name = fit(&"É".repeat(40), &"雪".repeat(40));
+        assert_eq!(name, format!("{} ({})", "É".repeat(22), "雪".repeat(5)));
+        assert!(name.len() <= MAX_NAME);
     }
 
     #[test]
