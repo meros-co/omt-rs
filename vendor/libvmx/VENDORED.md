@@ -8,8 +8,7 @@
 This is a vendored copy (not a submodule) so builds are reproducible and
 offline-safe. Compiled for every target (Android, iOS, macOS, Windows, Linux)
 by `crates/omt-rs/build.rs` via the `cc` crate; FFI wrapper at
-`crates/omt-rs/src/vmx.rs`. Moved here from DrawLive (`rust/vendor/libvmx`)
-when its OMT code became omt-rs.
+`crates/omt-rs/src/vmx.rs`.
 
 ## Local patches
 
