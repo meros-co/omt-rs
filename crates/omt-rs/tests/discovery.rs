@@ -2,7 +2,7 @@
 //! its own because the machine's name is one setting for the whole process.
 //! These need multicast.
 
-use std::net::UdpSocket;
+use std::net::{Ipv4Addr, UdpSocket};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -98,6 +98,9 @@ fn a_source_that_restarts_is_found_by_a_search_that_heard_its_goodbye() {
     network::allowed();
     let label = "OMTRSTEST (Restarted)";
     let wire = UdpSocket::bind("127.0.0.1:0").unwrap();
+    // On the loopback interface: macOS lets nothing from 127.0.0.1 out on
+    // another one.
+    socket2::SockRef::from(&wire).set_multicast_if_v4(&Ipv4Addr::LOCALHOST).unwrap();
     let say = |ttl| wire.send_to(&answer(label, ttl), "224.0.0.251:5353").unwrap();
     let lists: Arc<Mutex<Vec<Vec<String>>>> = Arc::default();
     let seen = lists.clone();

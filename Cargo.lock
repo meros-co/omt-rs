@@ -615,6 +615,7 @@ dependencies = [
  "libloading",
  "log",
  "mdns-sd",
+ "socket2",
  "tokio",
 ]
 
