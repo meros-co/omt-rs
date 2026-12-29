@@ -2,6 +2,7 @@
 //! its own because the machine's name is one setting for the whole process.
 //! These need multicast.
 
+use std::net::UdpSocket;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -53,4 +54,63 @@ fn the_watch_reports_a_sender_coming_and_going() {
     assert!(latest_has(false), "{name}'s removal was never reported");
     let all = lists.lock().unwrap();
     assert!(all.windows(2).all(|w| w[0] != w[1]), "repeated a list: {all:?}");
+}
+
+/// An mDNS answer about the source `label`: all its records, to live for
+/// `ttl` s. With 0 s it is the source's goodbye.
+fn answer(label: &str, ttl: u32) -> Vec<u8> {
+    fn name(labels: &[&str]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for l in labels {
+            out.push(l.len() as u8);
+            out.extend(l.as_bytes());
+        }
+        out.push(0);
+        out
+    }
+    let service = name(&["_omt", "_tcp", "local"]);
+    let instance = name(&[label, "_omt", "_tcp", "local"]);
+    let host = name(&["omt-goodbye-test", "local"]);
+    let port = [&[0, 0, 0, 0], &6498u16.to_be_bytes()[..], &host].concat();
+    // An answer, of four records.
+    let mut packet = vec![0, 0, 0x84, 0, 0, 0, 0, 4, 0, 0, 0, 0];
+    // (name, type, class: 0x8001 for a record that has one owner, data)
+    for (name, kind, class, data) in [
+        (&service, 12u16, 1u16, instance.clone()),
+        (&instance, 33, 0x8001, port),
+        (&instance, 16, 0x8001, vec![0]),
+        (&host, 1, 0x8001, vec![127, 0, 0, 1]),
+    ] {
+        packet.extend(name);
+        packet.extend(kind.to_be_bytes());
+        packet.extend(class.to_be_bytes());
+        packet.extend(ttl.to_be_bytes());
+        packet.extend((data.len() as u16).to_be_bytes());
+        packet.extend(data);
+    }
+    packet
+}
+
+/// A sender that restarts takes its name back within a second. A search that
+/// began in between hears the old one's goodbye first, and still finds it.
+#[test]
+fn a_source_that_restarts_is_found_by_a_search_that_heard_its_goodbye() {
+    network::allowed();
+    let label = "OMTRSTEST (Restarted)";
+    let wire = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let say = |ttl| wire.send_to(&answer(label, ttl), "224.0.0.251:5353").unwrap();
+    let lists: Arc<Mutex<Vec<Vec<String>>>> = Arc::default();
+    let seen = lists.clone();
+    let _watch = omt::discovery::watch(move |l| seen.lock().unwrap().push(l)).expect("watch");
+    let resolving = std::thread::spawn(move || omt::discovery::resolve(label, 5000));
+    let discovering = std::thread::spawn(|| omt::discovery::discover(5000));
+    std::thread::sleep(Duration::from_millis(500));
+    say(0);
+    std::thread::sleep(Duration::from_millis(700));
+    say(120);
+    assert_eq!(resolving.join().unwrap().as_deref(), Some("127.0.0.1:6498"));
+    let found = discovering.join().unwrap();
+    assert!(found.iter().any(|n| n == label), "discovered {found:?}");
+    let lists = lists.lock().unwrap();
+    assert!(lists.last().is_some_and(|l| l.iter().any(|n| n == label)), "watched {lists:?}");
 }

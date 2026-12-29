@@ -3,7 +3,7 @@
 //! OMT is a discovery-first protocol (like NDI): senders advertise a named
 //! service and receivers browse for it by name, then resolve to host:port.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, VecDeque};
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -111,36 +111,86 @@ fn mdns() -> Result<ServiceDaemon, String> {
     Ok(daemon)
 }
 
-/// Starts browsing for OMT sources. The caller shuts the daemon down.
-fn browse() -> Result<(ServiceDaemon, mdns_sd::Receiver<ServiceEvent>), String> {
-    let daemon = mdns()?;
-    match daemon.browse(SERVICE_TYPE) {
-        Ok(rx) => Ok((daemon, rx)),
-        Err(e) => {
-            let _ = daemon.shutdown();
-            Err(format!("mDNS browse: {e}"))
+/// A search for OMT sources; dropping it ends it.
+///
+/// It asks the daemon again after 1.5 s, then 3 s, 6 s and so on. A sender that
+/// restarts takes its name back within a second. A search that began in
+/// between hears the old one's goodbye first, and mdns-sd then takes the new
+/// one's records for known ones and reports nothing. Asked again, it reports
+/// all it knows.
+struct Search {
+    daemon: ServiceDaemon,
+    /// The latest answer last. One before it ends once the daemon has turned
+    /// to the next, so that no event is lost.
+    answers: VecDeque<mdns_sd::Receiver<ServiceEvent>>,
+    again: Instant,
+    wait: Duration,
+}
+
+impl Search {
+    fn new() -> Result<Self, String> {
+        let wait = Duration::from_millis(1500);
+        let mut search =
+            Self { daemon: mdns()?, answers: VecDeque::new(), again: Instant::now() + wait, wait };
+        search.ask()?;
+        Ok(search)
+    }
+
+    fn ask(&mut self) -> Result<(), String> {
+        let answer = self.daemon.browse(SERVICE_TYPE).map_err(|e| format!("mDNS browse: {e}"))?;
+        self.answers.push_back(answer);
+        Ok(())
+    }
+
+    /// The next event, or `None` if none comes before `end`.
+    fn next(&mut self, end: Instant) -> Option<ServiceEvent> {
+        loop {
+            let now = Instant::now();
+            if now >= end {
+                return None;
+            }
+            if now >= self.again {
+                self.wait = (self.wait * 2).min(Duration::from_secs(3600));
+                self.again = now + self.wait;
+                if let Err(e) = self.ask() {
+                    log::warn!("OMT: {e}");
+                }
+            }
+            let left = end.min(self.again).saturating_duration_since(now);
+            match self.answers.front()?.recv_timeout(left) {
+                Ok(event) => return Some(event),
+                Err(e) if e == mdns_sd::RecvTimeoutError::Disconnected => {
+                    if self.answers.len() > 1 {
+                        self.answers.pop_front();
+                    } else {
+                        std::thread::sleep(left);
+                    }
+                }
+                Err(_) => {}
+            }
         }
+    }
+}
+
+impl Drop for Search {
+    fn drop(&mut self) {
+        let _ = self.daemon.shutdown();
     }
 }
 
 /// Browses for OMT sources on the LAN, returning their names (sorted, unique).
 /// Blocks up to `timeout_ms`.
 pub fn discover(timeout_ms: u64) -> Vec<String> {
-    let Ok((daemon, rx)) = browse() else {
+    let Ok(mut search) = Search::new() else {
         return Vec::new();
     };
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
     let mut names = BTreeSet::new();
-    while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
-        match rx.recv_timeout(remaining) {
-            Ok(ServiceEvent::ServiceResolved(info)) => {
-                names.insert(name_of(&info.fullname));
-            }
-            Ok(_) => {}
-            Err(_) => break,
+    while let Some(event) = search.next(deadline) {
+        if let ServiceEvent::ServiceResolved(info) = event {
+            names.insert(name_of(&info.fullname));
         }
     }
-    let _ = daemon.shutdown();
     names.into_iter().collect()
 }
 
@@ -168,7 +218,7 @@ const SETTLE: Duration = Duration::from_millis(1500);
 /// source appears or goes away. The first call comes after a short settle,
 /// even with no sources.
 pub fn watch(on_change: impl Fn(Vec<String>) + Send + 'static) -> Result<Watch, String> {
-    let (daemon, rx) = browse()?;
+    let mut search = Search::new()?;
     let stop = Arc::new(AtomicBool::new(false));
     let flag = stop.clone();
     let thread = std::thread::Builder::new()
@@ -178,14 +228,14 @@ pub fn watch(on_change: impl Fn(Vec<String>) + Send + 'static) -> Result<Watch, 
             let mut names = BTreeSet::new();
             let mut reported: Option<BTreeSet<String>> = None;
             while !flag.load(Ordering::Relaxed) {
-                match rx.recv_timeout(Duration::from_millis(250)) {
-                    Ok(ServiceEvent::ServiceResolved(info)) => {
+                match search.next(Instant::now() + Duration::from_millis(250)) {
+                    Some(ServiceEvent::ServiceResolved(info)) => {
                         names.insert(name_of(&info.fullname));
                     }
-                    Ok(ServiceEvent::ServiceRemoved(_, full)) => {
+                    Some(ServiceEvent::ServiceRemoved(_, full)) => {
                         names.remove(&name_of(&full));
                     }
-                    Ok(_) | Err(_) => {}
+                    _ => {}
                 }
                 let settled = started.elapsed() >= SETTLE;
                 if settled && reported.as_ref() != Some(&names) {
@@ -193,7 +243,6 @@ pub fn watch(on_change: impl Fn(Vec<String>) + Send + 'static) -> Result<Watch, 
                     reported = Some(names.clone());
                 }
             }
-            let _ = daemon.shutdown();
         })
         .map_err(|e| e.to_string())?;
     Ok(Watch { stop, thread: Some(thread) })
@@ -210,16 +259,16 @@ pub fn resolve(name: &str, timeout_ms: u64) -> Option<String> {
     if name.len() > MAX_NAME {
         return resolve_cut(name, timeout_ms);
     }
-    let (daemon, rx) = browse().ok()?;
+    let mut search = Search::new().ok()?;
     let deadline = Instant::now() + Duration::from_millis(timeout_ms);
     // Prefer a routable IPv4 address. mdns-sd returns an unordered address set
     // that often includes link-local IPv6 (fe80::…) — which can't be dialed
     // without a scope id and needs bracket notation — so never just take the
     // first. Keep a bracketed global-IPv6 fallback but wait for IPv4.
     let mut result: Option<String> = None;
-    while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
-        match rx.recv_timeout(remaining) {
-            Ok(ServiceEvent::ServiceResolved(info)) => {
+    while let Some(event) = search.next(deadline) {
+        match event {
+            ServiceEvent::ServiceResolved(info) => {
                 if name_of(&info.fullname) == name {
                     let addrs: Vec<IpAddr> = info.addresses.iter().map(|a| a.to_ip_addr()).collect();
                     match dialable(&addrs, info.port) {
@@ -232,11 +281,9 @@ pub fn resolve(name: &str, timeout_ms: u64) -> Option<String> {
                     }
                 }
             }
-            Ok(_) => {}
-            Err(_) => break,
+            _ => {}
         }
     }
-    let _ = daemon.shutdown();
     result
 }
 
@@ -251,13 +298,13 @@ fn dialable(addrs: &[IpAddr], port: u16) -> Option<(String, bool)> {
 /// [`resolve`] for a name longer than a service's can be.
 fn resolve_cut(name: &str, timeout_ms: u64) -> Option<String> {
     let cut = start(name, MAX_NAME);
-    let (daemon, rx) = browse().ok()?;
+    let mut search = Search::new().ok()?;
     let mut deadline = Instant::now() + Duration::from_millis(timeout_ms);
     let mut found: Option<(String, bool)> = None;
     let mut renamed = BTreeSet::new();
-    while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
-        match rx.recv_timeout(remaining) {
-            Ok(ServiceEvent::ServiceResolved(info)) => {
+    while let Some(event) = search.next(deadline) {
+        match event {
+            ServiceEvent::ServiceResolved(info) => {
                 let heard = name_of(&info.fullname);
                 if is_renamed(&heard, cut) {
                     renamed.insert(heard);
@@ -274,14 +321,12 @@ fn resolve_cut(name: &str, timeout_ms: u64) -> Option<String> {
                     }
                 }
             }
-            Ok(ServiceEvent::ServiceRemoved(_, full)) => {
+            ServiceEvent::ServiceRemoved(_, full) => {
                 renamed.remove(&name_of(&full));
             }
-            Ok(_) => {}
-            Err(_) => break,
+            _ => {}
         }
     }
-    let _ = daemon.shutdown();
     let (addr, _) = found?;
     if !renamed.is_empty() {
         log::warn!("OMT source {name:?} could be {cut:?} or {renamed:?}: taking none of them");
