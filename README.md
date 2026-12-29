@@ -197,7 +197,7 @@ against the official libomt and runs in CI on all three desktop platforms.
 ```sh
 cargo test                              # library: unit, sender to receiver over loopback, mDNS
 cargo test -p gst-plugin-omt            # elements against each other; needs GStreamer
-scripts/test-codec-asan.sh              # the codec under clang's address sanitizer, on Linux
+scripts/test-codec-asan.sh              # the codec under clang's address sanitizer, on Linux and macOS
 scripts/check-codec-cpu.sh              # its code for CPUs without AVX2, on Linux
 scripts/build-libomt.sh                 # (or .ps1 on Windows) build the reference
 LD_LIBRARY_PATH=$PWD/target/libomt-ref OMT_LIB_DIR=$PWD/target/libomt-ref \
