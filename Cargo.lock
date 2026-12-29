@@ -612,6 +612,7 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "cc",
+ "if-addrs",
  "libloading",
  "log",
  "mdns-sd",

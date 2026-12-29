@@ -116,6 +116,8 @@ impl Default for MediaFrame {
 struct LibOmt {
     lib: Library,
     _vmx: Library,
+    /// What libomt logs, for a test that fails.
+    log: PathBuf,
 }
 
 impl LibOmt {
@@ -137,7 +139,15 @@ impl LibOmt {
         // already in memory.
         let vmx = unsafe { Library::new(dir.join(vmx)) }.expect("load libvmx");
         let lib = unsafe { Library::new(dir.join(omt)) }.expect("load libomt");
-        Self { lib, _vmx: vmx }
+        let log = std::env::temp_dir().join(format!("omt-rs-interop-{}.log", std::process::id()));
+        let _ = std::fs::remove_file(&log);
+        let name = CString::new(log.to_str().unwrap()).unwrap();
+        unsafe {
+            let set_log: Symbol<unsafe extern "C" fn(*const c_char)> =
+                lib.get(b"omt_setloggingfilename\0").expect("omt_setloggingfilename");
+            set_log(name.as_ptr());
+        }
+        Self { lib, _vmx: vmx, log }
     }
 
     fn sym<T>(&self, name: &[u8]) -> Symbol<'_, T> {
@@ -221,6 +231,7 @@ fn interop_with_the_official_libomt() {
     if let Some(shutdown) = shutdown {
         unsafe { shutdown() };
     }
+    let _ = std::fs::remove_file(&lib.log);
 }
 
 /// omt-rs sends; libomt receives, decodes, and reports what it got. This is
@@ -396,7 +407,7 @@ fn their_sender_to_our_receiver(lib: &LibOmt, picture: Picture) {
     let name = CString::new("omt-rs interop ref").unwrap();
     let tx = unsafe { create(name.as_ptr(), QUALITY_DEFAULT) };
     assert!(!tx.is_null(), "omt_send_create failed");
-    let port = their_port(&their_name(lib, tx));
+    let port = their_port(lib, &their_name(lib, tx));
     let mut rx =
         BlockingReceiver::connect(&format!("127.0.0.1:{port}"), ReceiverOptions::default())
             .expect("connect");
@@ -487,11 +498,55 @@ fn their_name(lib: &LibOmt, sender: *mut c_void) -> String {
 
 /// The port libomt's sender listens on, from its advertisement, which checks
 /// omt-rs discovery against libomt too.
-fn their_port(source: &str) -> u16 {
-    let addr = omt::discovery::resolve(source, 5000)
-        .unwrap_or_else(|| panic!("omt-rs discovery could not resolve libomt's {source:?}"));
+fn their_port(lib: &LibOmt, source: &str) -> u16 {
+    let addr = omt::discovery::resolve(source, 5000).unwrap_or_else(|| {
+        panic!(
+            "omt-rs discovery could not resolve libomt's {source:?}\n\n\
+             Answers to a plain mDNS query for OMT sources, without omt-rs:\n{}\n\
+             libomt's log (a sender it advertises has a \"RegisterAddress\" line):\n{}",
+            answers_on_the_wire(),
+            std::fs::read_to_string(&lib.log).unwrap_or_else(|e| e.to_string())
+        )
+    });
     eprintln!("resolved libomt's advertisement: {source} -> {addr}");
     addr.rsplit(':').next().unwrap().parse().unwrap()
+}
+
+/// Asks for OMT sources on each interface, from a port of its own there, which
+/// every responder answers directly, and gives what comes within 2 s: on which
+/// interface, from where, and the text in it.
+fn answers_on_the_wire() -> String {
+    let query = b"\0\x01\0\0\0\x01\0\0\0\0\0\0\x04_omt\x04_tcp\x05local\0\0\x0c\0\x01";
+    let mut report = String::new();
+    let mut asked = Vec::new();
+    for interface in if_addrs::get_if_addrs().unwrap_or_default() {
+        let std::net::IpAddr::V4(ip) = interface.ip() else { continue };
+        let ask = || -> std::io::Result<std::net::UdpSocket> {
+            let socket = std::net::UdpSocket::bind((ip, 0))?;
+            socket2::SockRef::from(&socket).set_multicast_if_v4(&ip)?;
+            socket.set_read_timeout(Some(Duration::from_millis(10)))?;
+            socket.send_to(query, "224.0.0.251:5353")?;
+            Ok(socket)
+        };
+        let name = format!("{} {ip}", interface.name);
+        match ask() {
+            Ok(socket) => {
+                report += &format!("  {name}: asked\n");
+                asked.push((name, socket));
+            }
+            Err(e) => report += &format!("  {name}: couldn't ask: {e}\n"),
+        }
+    }
+    let end = Instant::now() + Duration::from_secs(2);
+    let mut packet = [0; 9000];
+    while !asked.is_empty() && Instant::now() < end {
+        for (name, socket) in &asked {
+            let Ok((n, from)) = socket.recv_from(&mut packet) else { continue };
+            let text = packet[..n].iter().map(|&b| if (32..127).contains(&b) { b as char } else { '.' });
+            report += &format!("  {name}: {from} answered {}\n", text.collect::<String>());
+        }
+    }
+    report
 }
 
 fn wait_until(mut cond: impl FnMut() -> bool, what: &str) {
@@ -620,7 +675,7 @@ fn tally_and_info_with_their_sender(lib: &LibOmt) {
     };
     let mut ref_info = RefSenderInfo::from(&info);
     unsafe { set_info(tx, &mut *ref_info) };
-    let port = their_port(&their_name(lib, tx));
+    let port = their_port(lib, &their_name(lib, tx));
 
     let mut rx = BlockingReceiver::connect(
         &format!("127.0.0.1:{port}"),
