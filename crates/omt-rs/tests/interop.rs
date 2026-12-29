@@ -404,7 +404,7 @@ fn their_sender_to_our_receiver(lib: &LibOmt, picture: Picture) {
         lib.sym(b"omt_send\0");
     let destroy: Symbol<unsafe extern "C" fn(*mut c_void)> = lib.sym(b"omt_send_destroy\0");
 
-    let name = CString::new("omt-rs interop ref").unwrap();
+    let name = CString::new(format!("omt-rs ref {w}{}", if alpha.is_some() { " A" } else { "" })).unwrap();
     let tx = unsafe { create(name.as_ptr(), QUALITY_DEFAULT) };
     assert!(!tx.is_null(), "omt_send_create failed");
     let port = their_port(lib, &their_name(lib, tx));
