@@ -65,6 +65,12 @@ unsafe extern "C" {
     fn VMX_DecodeBGRX(instance: *mut c_void, dst: *mut c_uchar, stride: c_int) -> c_int;
     fn VMX_DecodeUYVY(instance: *mut c_void, dst: *mut c_uchar, stride: c_int) -> c_int;
     fn VMX_DecodeUYVA(instance: *mut c_void, dst: *mut c_uchar, stride: c_int) -> c_int;
+    fn VMX_EncodeRGBX(
+        instance: *mut c_void,
+        src: *mut c_uchar,
+        stride: c_int,
+        interlaced: c_int,
+    ) -> c_int;
     fn VMX_EncodeBGRA(
         instance: *mut c_void,
         src: *mut c_uchar,
@@ -174,6 +180,13 @@ impl VmxInstance {
 
     pub fn encode_bgra(&mut self, src: &mut [u8], stride: i32) -> Result<(), i32> {
         let err = unsafe { VMX_EncodeBGRA(self.ptr, src.as_mut_ptr(), stride, 0) };
+        if err == VMX_ERR_OK { Ok(()) } else { Err(err) }
+    }
+
+    /// R, G, B and an unused byte per pixel; the picture is opaque.
+    pub fn encode_rgbx(&mut self, src: &[u8], stride: i32) -> Result<(), i32> {
+        // The codec only reads it.
+        let err = unsafe { VMX_EncodeRGBX(self.ptr, src.as_ptr().cast_mut(), stride, 0) };
         if err == VMX_ERR_OK { Ok(()) } else { Err(err) }
     }
 
@@ -376,6 +389,57 @@ mod tests {
         }
         let mae = sum as f64 / count as f64;
         assert!(mae < 3.0, "mean absolute error {mae:.2} is too high for HQ");
+    }
+
+    /// Red first or blue first: the encoder makes the same frame, at sizes with
+    /// and without padded rows, progressive and interlaced.
+    #[test]
+    fn rgbx_is_encoded_like_the_same_picture_in_bgrx() {
+        for (w, h) in [
+            (1920, 1080),
+            (3840, 2160),
+            (720, 486),
+            (854, 480),
+            (1366, 768),
+        ] {
+            let mut random = Random(w as u64);
+            let rgbx: Vec<u8> = (0..w * h)
+                .flat_map(|n| {
+                    let noise = random.next() as u8 & 31;
+                    let (x, y) = (n % w, n / w);
+                    [(x / 8) as u8, (y / 5) as u8 ^ noise, (x ^ y) as u8, noise]
+                })
+                .collect();
+            let mut bgrx: Vec<u8> = rgbx
+                .chunks_exact(4)
+                .flat_map(|p| [p[2], p[1], p[0], p[3]])
+                .collect();
+            for color_space in [VmxColorSpace::Bt709, VmxColorSpace::Bt601] {
+                for interlaced in [0, 1] {
+                    let new = || {
+                        VmxInstance::new(w as i32, h as i32, VmxProfile::OmtSq, color_space)
+                            .unwrap()
+                    };
+                    let (mut one, mut other) = (new(), new());
+                    let stride = w as i32 * 4;
+                    unsafe {
+                        assert_eq!(
+                            VMX_EncodeRGBX(one.ptr, rgbx.as_ptr().cast_mut(), stride, interlaced),
+                            0
+                        );
+                        assert_eq!(
+                            VMX_EncodeBGRX(other.ptr, bgrx.as_mut_ptr(), stride, interlaced),
+                            0
+                        );
+                    }
+                    let (one, other) = (saved(&mut one, (w, h)), saved(&mut other, (w, h)));
+                    assert!(
+                        one == other,
+                        "{w}x{h} {color_space:?} interlaced {interlaced}"
+                    );
+                }
+            }
+        }
     }
 
     // The layouts and pictures the wrapper doesn't offer, which share its code.

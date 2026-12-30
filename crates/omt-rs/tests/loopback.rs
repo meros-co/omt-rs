@@ -68,6 +68,42 @@ fn pump<T>(
 }
 
 #[test]
+fn a_picture_with_red_first_arrives_with_its_colors() {
+    let mut tx = sender("loopback-rgba");
+    let mut rx = connect(&tx, ReceiverOptions::default());
+    let src = gradient();
+    let rgba: Vec<u8> = src
+        .chunks_exact(4)
+        .flat_map(|p| [p[2], p[1], p[0], p[3]])
+        .collect();
+    assert!(tx.send_rgba(&rgba[4..], W * 4, 0).is_err(), "too short");
+    let frame = pump(
+        &mut rx,
+        |ts| {
+            tx.send_rgba(&rgba, W * 4, ts).unwrap();
+        },
+        |f| match f {
+            Frame::Video(v) => Some(v),
+            _ => None,
+        },
+    )
+    .expect("no video frame arrived");
+    assert_eq!(frame.header.flags & video_flags::ALPHA, 0);
+    let mut out = vec![0u8; DecodeFormat::Bgra.frame_size(W, H)];
+    VmxDecoder::new()
+        .decode(&frame.data, W, H, DecodeFormat::Bgra, &mut out, W * 4)
+        .expect("decode");
+    let off: u64 = src
+        .chunks_exact(4)
+        .zip(out.chunks_exact(4))
+        .map(|(a, b)| (0..3).map(|c| u64::from(a[c].abs_diff(b[c]))).sum::<u64>())
+        .sum();
+    let mean = off as f64 / f64::from(W * H * 3);
+    // As for blue first, below.
+    assert!(mean < 8.0, "mean absolute error {mean:.2}");
+}
+
+#[test]
 fn video_arrives_and_decodes_to_the_same_picture() {
     let mut tx = sender("loopback-video");
     let mut rx = connect(&tx, ReceiverOptions::default());

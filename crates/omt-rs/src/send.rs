@@ -374,17 +374,52 @@ impl Sender {
             PixelFormat::Uyvy => encoder.encode_uyvy(pixels, stride),
             PixelFormat::Uyva => encoder.encode_uyva(pixels, stride),
         };
+        let flags = match format {
+            PixelFormat::Uyva | PixelFormat::BgraWithAlpha => video_flags::ALPHA,
+            PixelFormat::Bgra | PixelFormat::Uyvy => 0,
+        };
+        self.send_encoded(result, flags, timestamp)
+    }
+
+    /// Sends one frame of 8-bit R, G, B, A per pixel as an opaque picture, like
+    /// [`Self::send_video`]. Needs no change of the bytes' order beforehand,
+    /// which at 2160p takes as long as the encoding.
+    pub fn send_rgba(
+        &mut self,
+        pixels: &[u8],
+        stride: i32,
+        timestamp: i64,
+    ) -> Result<SendOutcome, Error> {
+        let (w, h) = (self.config.width, self.config.height);
+        if self.encoder.is_none() {
+            self.encoder = Some(Self::encoder_for(&self.config)?);
+        }
+        if pixels.len() < stride.max(0) as usize * h.max(0) as usize {
+            return Err(Error::Codec(format!(
+                "{} bytes is too small for a {w}x{h} frame",
+                pixels.len()
+            )));
+        }
+        let result = self.encoder.as_mut().unwrap().encode_rgbx(pixels, stride);
+        self.send_encoded(result, 0, timestamp)
+    }
+
+    /// Hands the frame that the encoder made to every receiver.
+    fn send_encoded(
+        &mut self,
+        result: Result<(), i32>,
+        flags: i32,
+        timestamp: i64,
+    ) -> Result<SendOutcome, Error> {
         result.map_err(|e| Error::Codec(format!("VMX encode failed ({e})")))?;
+        let (w, h) = (self.config.width, self.config.height);
+        let encoder = self.encoder.as_mut().unwrap();
         // VMX output is bounded by the uncompressed size.
         self.encoded.resize((w * h * 4) as usize, 0);
         let len = encoder.save_to(&mut self.encoded);
         if len <= 0 {
             return Err(Error::Codec("VMX_SaveTo returned no data".into()));
         }
-        let flags = match format {
-            PixelFormat::Uyva | PixelFormat::BgraWithAlpha => video_flags::ALPHA,
-            PixelFormat::Bgra | PixelFormat::Uyvy => 0,
-        };
         let blob = self.video_blob(len as usize, flags, timestamp);
         Ok(self.broadcast(blob, FrameKind::Video))
     }

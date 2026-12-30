@@ -12,7 +12,7 @@ by `crates/omt-rs/build.rs` via the `cc` crate; FFI wrapper at
 
 ## Local patches
 
-Nine, kept as small as possible so an upstream refresh is easy to re-apply:
+Ten, kept as small as possible so an upstream refresh is easy to re-apply:
 
 - `src/thread_tasks.h` — both condition-variable waits gained predicates.
   `TaskLoop` read `running` outside the lock and then waited, so a
@@ -52,6 +52,10 @@ Nine, kept as small as possible so an upstream refresh is easy to re-apply:
   rows of the picture; progressive pictures whose height isn't a multiple of 8
   had the same. Those rows repeat the last one now. Decoders cut them off as
   before.
+- `src/vmxcodec.cpp`, `src/vmxcodec.h`, `src/vmxcodec_common.h`,
+  `exports.def` — `VMX_EncodeRGBX`, which takes red first and blue third with
+  the color factors in that order. Swapping the bytes beforehand took longer
+  than encoding at 2160p.
 
 ## Compiler flags on x86-64
 

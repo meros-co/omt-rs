@@ -219,6 +219,19 @@ static const ShortRGB RGB_YUV_601[]
 	{-38,-74,112},
 	{112,-94,-18}
 };
+//The same for pictures with red and blue in each other's place
+static const ShortRGB BGR_YUV_709[]
+{
+	{16,157,47},
+	{112,-86,-26},
+	{-10,-102,112}
+};
+static const ShortRGB BGR_YUV_601[]
+{
+	{25,129,66},
+	{112,-74,-38},
+	{-18,-94,112}
+};
 static const ByteBGRXVec RGB_YUV_601_VEC[]{
 	{25,129,66,0,25,129,66,0,25,129,66,0,25,129,66,0},
 	{112,(BYTE)-74,(BYTE)-38,0,112,(BYTE)-74,(BYTE)-38,0,112,(BYTE)-74,(BYTE)-38,0,112,(BYTE)-74,(BYTE)-38,0},
