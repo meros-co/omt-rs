@@ -27,6 +27,7 @@ interop = ["dep:libloading"]
 bytes = "1"
 log = "0.4"
 mdns-sd = "0.22"
+peer-watch = { path = "../peer-watch" }
 tokio = { version = "1", features = ["net", "io-util", "rt", "time"], optional = true }
 libloading = { version = "0.8", optional = true }
 

@@ -235,6 +235,8 @@ struct FrameReader {
     /// Bytes of a frame read so far.
     partial: Vec<u8>,
     learned: Learned,
+    /// The sender went without closing the connection.
+    vanished: bool,
 }
 
 /// What a [`FrameReader`] needs or has.
@@ -245,6 +247,12 @@ enum Step {
 }
 
 impl FrameReader {
+    /// The error for a connection that broke.
+    fn lost(&mut self, e: std::io::Error) -> Error {
+        self.vanished = peer_watch::vanished(&e);
+        Error::Disconnected(e.to_string())
+    }
+
     fn step(&mut self) -> Result<Step, Error> {
         loop {
             // Header first, then the body its length announces.
@@ -327,6 +335,7 @@ impl BlockingReceiver {
             ))
         })?;
         stream.set_nodelay(true).ok();
+        peer_watch::notice_vanished(&stream)?;
         for frame in hello(&options) {
             stream.write_all(&frame)?;
         }
@@ -374,6 +383,13 @@ impl BlockingReceiver {
         Ok(self.stream.set_read_timeout(timeout)?)
     }
 
+    /// Whether the connection ended because the sender vanished (its power,
+    /// its cable, its Wi-Fi) without closing it, which is noticed 15 s after
+    /// the last sign of it. A sender that only sends nothing stays connected.
+    pub fn sender_vanished(&self) -> bool {
+        self.reader.vanished
+    }
+
     /// The next frame. `Error::Disconnected` when the sender goes away.
     pub fn next_frame(&mut self) -> Result<Frame, Error> {
         loop {
@@ -399,10 +415,17 @@ impl BlockingReceiver {
                 Ok(_) => {}
                 Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(e) => {
-                    let e = Error::Io(e);
-                    return Err(match e.is_timeout() {
-                        true => e,
-                        false => Error::Disconnected(e.to_string()),
+                    // Unix says WouldBlock when the read timeout is over, and
+                    // TimedOut only of a sender that vanished. Windows says
+                    // TimedOut of both, and with a timeout set the next read
+                    // tells them apart.
+                    let waited = e.kind() == std::io::ErrorKind::WouldBlock
+                        || cfg!(windows)
+                            && e.kind() == std::io::ErrorKind::TimedOut
+                            && self.stream.read_timeout()?.is_some();
+                    return Err(match waited {
+                        true => Error::Io(e),
+                        false => self.reader.lost(e),
                     });
                 }
             }
@@ -451,6 +474,7 @@ impl Receiver {
             ))
         })?;
         stream.set_nodelay(true).ok();
+        peer_watch::notice_vanished(&stream)?;
         for frame in hello(&options) {
             stream.write_all(&frame).await?;
         }
@@ -487,6 +511,13 @@ impl Receiver {
         self.reader.learned.sender_tally
     }
 
+    /// Whether the connection ended because the sender vanished (its power,
+    /// its cable, its Wi-Fi) without closing it, which is noticed 15 s after
+    /// the last sign of it. A sender that only sends nothing stays connected.
+    pub fn sender_vanished(&self) -> bool {
+        self.reader.vanished
+    }
+
     /// The next frame. `Error::Disconnected` when the sender goes away.
     ///
     /// Safe to cancel, as `tokio::time::timeout` or `select!` do: the bytes
@@ -507,7 +538,7 @@ impl Receiver {
                     Ok(0) => return Err(closed()),
                     Ok(_) => {}
                     // (No read timeout here: a timed-out socket is a lost one.)
-                    Err(e) => return Err(Error::Disconnected(e.to_string())),
+                    Err(e) => return Err(self.reader.lost(e)),
                 }
             }
         }
@@ -590,6 +621,51 @@ mod tests {
         assert_eq!(read(7680, 4320, &[1, 2]), Some(vec![1, 2]));
         assert_eq!(read(65_535, 65_535, &[1, 2]), None);
         assert_eq!(read(320, 180, &[]), None);
+    }
+
+    /// A listener that takes one connection and says nothing on it.
+    fn quiet_sender() -> (String, std::thread::JoinHandle<std::net::TcpStream>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let target = listener.local_addr().unwrap().to_string();
+        let taken = std::thread::spawn(move || listener.accept().unwrap().0);
+        (target, taken)
+    }
+
+    /// Both receivers have the system ask a quiet sender whether it is
+    /// there. (That one which vanished is then noticed is the system's part.)
+    #[test]
+    fn a_blocking_receiver_notices_a_sender_that_vanished() {
+        let (target, taken) = quiet_sender();
+        let rx = BlockingReceiver::connect(&target, ReceiverOptions::default()).unwrap();
+        assert!(peer_watch::is_watched(&rx.stream).unwrap());
+        assert!(!rx.sender_vanished());
+        drop(taken.join().unwrap());
+    }
+
+    #[cfg(feature = "tokio")]
+    #[tokio::test]
+    async fn an_async_receiver_notices_a_sender_that_vanished() {
+        let (target, taken) = quiet_sender();
+        let rx = Receiver::connect(&target, ReceiverOptions::default())
+            .await
+            .unwrap();
+        assert!(peer_watch::is_watched(&rx.stream).unwrap());
+        assert!(!rx.sender_vanished());
+        drop(taken.join().unwrap());
+    }
+
+    #[test]
+    fn a_lost_connection_says_whether_the_sender_vanished() {
+        use std::io::ErrorKind;
+        for (kind, vanished) in [
+            (ErrorKind::TimedOut, true),
+            (ErrorKind::HostUnreachable, true),
+            (ErrorKind::ConnectionReset, false),
+        ] {
+            let mut reader = FrameReader::default();
+            assert!(matches!(reader.lost(kind.into()), Error::Disconnected(_)));
+            assert_eq!(reader.vanished, vanished, "{kind:?}");
+        }
     }
 
     #[test]

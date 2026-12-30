@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/omt-rs", "crates/gst-plugin-omt"]
+members = ["crates/omt-rs", "crates/gst-plugin-omt", "crates/peer-watch"]
 # The plugin needs GStreamer's development files; plain `cargo build` /
 # `cargo test` stays on the library. Use `-p gst-plugin-omt` (or --workspace).
 default-members = ["crates/omt-rs"]

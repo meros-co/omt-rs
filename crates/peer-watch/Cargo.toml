@@ -1,0 +1,11 @@
+[package]
+name = "peer-watch"
+version = "0.1.0"
+description = "Notices a TCP peer that vanished without closing its connection, and never drops one that is only quiet"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+socket2 = { version = "0.6", features = ["all"] }

@@ -8,6 +8,8 @@ iOS.
   is pure Rust; the VMX video codec is the official MIT-licensed libvmx,
   vendored and compiled by `build.rs`, so there is nothing to install and no
   .NET runtime.
+- **`peer-watch`** (`crates/peer-watch`) — notices a TCP peer that vanished
+  without closing its connection, for any protocol. Both receivers use it.
 - **`gst-plugin-omt`** (`crates/gst-plugin-omt`) — GStreamer elements:
   `omtsrc`, `omtsink` and an OMT device provider (see below).
 
