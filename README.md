@@ -10,6 +10,8 @@ iOS.
   .NET runtime.
 - **`peer-watch`** (`crates/peer-watch`) — notices a TCP peer that vanished
   without closing its connection, for any protocol. Both receivers use it.
+- **`test-picture`** (`crates/test-picture`) — moving, detailed, numbered
+  pictures at real sizes, for testing senders, encoders and receivers.
 - **`gst-plugin-omt`** (`crates/gst-plugin-omt`) — GStreamer elements:
   `omtsrc`, `omtsink` and an OMT device provider (see below).
 

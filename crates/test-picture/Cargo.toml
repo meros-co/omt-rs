@@ -1,0 +1,8 @@
+[package]
+name = "test-picture"
+version = "0.1.0"
+description = "Moving, detailed, numbered pictures at real sizes, for testing video senders, encoders and receivers"
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
