@@ -193,7 +193,7 @@ fn drift_is_measured_and_audio_stays_continuous() {
                 let ts = (real * (1.0 + ppm * 1e-6) * 1e7) as i64;
                 let mut px = vec![128u8; 1920 * 1080 * 2];
                 let mut s = sender.lock().unwrap();
-                s.send_video(omt::PixelFormat::Uyvy, &mut px, 640, ts)
+                s.send_video(omt::PixelFormat::Uyvy, &mut px, 1920 * 2, ts)
                     .unwrap();
                 s.send_audio(48_000, 2, &tone, ts).unwrap();
                 drop(s);
