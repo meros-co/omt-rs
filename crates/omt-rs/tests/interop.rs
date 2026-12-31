@@ -26,8 +26,8 @@ use omt::send::{PixelFormat, Sender, SenderConfig};
 use omt::vmx::{DecodeFormat, VmxDecoder};
 use omt::{SenderInfo, Tally};
 
-const W: i32 = 640;
-const H: i32 = 360;
+const W: i32 = 1920;
+const H: i32 = 1080;
 
 const FRAME_VIDEO: c_int = 2;
 const FRAME_AUDIO: c_int = 4;
@@ -160,7 +160,8 @@ impl LibOmt {
 /// multiple of 32: for those the codec fills up its rows, and omt-rs' copy of
 /// it does that in another way than the official one.
 type Picture = (i32, i32, Option<u8>);
-const PICTURES: [Picture; 3] = [(W, H, None), (720, 480, None), (720, 480, Some(64))];
+const PICTURES: [Picture; 5] =
+    [(W, H, None), (W, H, Some(64)), (3840, 2160, None), (720, 480, None), (720, 480, Some(64))];
 const FLAG_ALPHA: c_int = 2;
 
 fn gradient_bgra((w, h, alpha): Picture) -> Vec<u8> {

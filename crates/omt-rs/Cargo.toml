@@ -34,6 +34,7 @@ libloading = { version = "0.8", optional = true }
 [dev-dependencies]
 if-addrs = "0.15"
 socket2 = "0.6"
+test-picture = { path = "../test-picture" }
 tokio = { version = "1", features = ["net", "io-util", "rt", "rt-multi-thread", "time", "macros"] }
 
 [build-dependencies]

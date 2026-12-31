@@ -8,8 +8,8 @@ use omt::receive::{BlockingReceiver, Frame, ReceiverOptions};
 use omt::send::{PixelFormat, Sender, SenderConfig};
 use omt::vmx::{DecodeFormat, VmxDecoder};
 
-const W: i32 = 320;
-const H: i32 = 180;
+const W: i32 = 1920;
+const H: i32 = 1080;
 
 fn sender(name: &str) -> Sender {
     let mut config = SenderConfig::new(name, W, H, (30, 1));

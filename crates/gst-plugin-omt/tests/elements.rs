@@ -121,7 +121,7 @@ fn bgra_with_alpha_round_trips() {
     init();
     let port = 9791;
     let sender = pipeline(&format!(
-        "videotestsrc is-live=true ! video/x-raw,format=BGRA,width=320,height=180,framerate=25/1 ! \
+        "videotestsrc is-live=true ! video/x-raw,format=BGRA,width=1920,height=1080,framerate=25/1 ! \
          omtvideosink omt-name=gst-bgra port={port} advertise=false"
     ));
     sender.set_state(gst::State::Playing).unwrap();
@@ -138,7 +138,7 @@ fn bgra_with_alpha_round_trips() {
     let sample = pull(&v, "video");
     let caps = sample.caps().unwrap().structure(0).unwrap().to_owned();
     assert_eq!(caps.get::<&str>("format").unwrap(), "BGRA");
-    assert_eq!(sample.buffer().unwrap().size(), 320 * 180 * 4);
+    assert_eq!(sample.buffer().unwrap().size(), 1920 * 1080 * 4);
     check_errors(&receiver);
     receiver.set_state(gst::State::Null).unwrap();
     sender.set_state(gst::State::Null).unwrap();
@@ -152,7 +152,7 @@ fn alpha_is_sent_when_the_input_has_it() {
     for (port, format, alpha) in [(9801, "BGRA", Some(0x40u8)), (9802, "BGRx", None)] {
         let sender = pipeline(&format!(
             "videotestsrc is-live=true pattern=solid-color foreground-color=0x405ac828 ! \
-             video/x-raw,format={format},width=320,height=180,framerate=25/1 ! \
+             video/x-raw,format={format},width=1920,height=1080,framerate=25/1 ! \
              omtvideosink omt-name=gst-alpha port={port} advertise=false"
         ));
         sender.set_state(gst::State::Playing).unwrap();
@@ -202,7 +202,7 @@ fn the_color_space_is_carried_below_hd() {
     ] {
         let caps = format!(
             "video/x-raw,format={format},colorimetry={colorimetry},\
-             width=320,height=180,framerate=25/1"
+             width=1920,height=1080,framerate=25/1"
         );
         let sender = pipeline(&format!(
             "videotestsrc is-live=true pattern=solid-color foreground-color=0xff5ac828 ! {caps} ! \
@@ -225,7 +225,7 @@ fn the_color_space_is_carried_below_hd() {
         assert_eq!(info.colorimetry(), colorimetry.parse().unwrap(), "{caps}");
         if format == "BGRA" {
             let map = sample.buffer().unwrap().map_readable().unwrap();
-            let px = &map.as_slice()[(90 * 320 + 160) * 4..][..3];
+            let px = &map.as_slice()[(540 * 1920 + 960) * 4..][..3];
             let want = [40u8, 200, 90];
             assert!((0..3).all(|c| px[c].abs_diff(want[c]) <= 4), "{px:?}, not {want:?}");
         }

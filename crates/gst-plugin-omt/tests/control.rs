@@ -63,7 +63,7 @@ fn tally_and_sender_info_flow_between_omtsrc_and_omtsink() {
     init();
     let port = 9794;
     let sender = pipeline(&format!(
-        "videotestsrc is-live=true ! video/x-raw,format=UYVY,width=320,height=180,framerate=30/1 ! s.video \
+        "videotestsrc is-live=true ! video/x-raw,format=UYVY,width=1920,height=1080,framerate=30/1 ! s.video \
          omtsink name=s omt-name=gst-tally port={port} advertise=false \
          product-name=Example manufacturer=Meros version=1.0 stats-interval=200"
     ));
@@ -118,7 +118,7 @@ fn statistics_are_posted_and_readable() {
     init();
     let port = 9795;
     let sender = pipeline(&format!(
-        "videotestsrc is-live=true ! video/x-raw,format=UYVY,width=320,height=180,framerate=30/1 ! s.video \
+        "videotestsrc is-live=true ! video/x-raw,format=UYVY,width=1920,height=1080,framerate=30/1 ! s.video \
          audiotestsrc is-live=true ! audio/x-raw,format=F32LE,channels=2,rate=48000 ! s.audio \
          omtsink name=s omt-name=gst-stats port={port} advertise=false stats-interval=250"
     ));
@@ -174,7 +174,7 @@ fn statistics_are_posted_and_readable() {
 fn drift_is_measured_and_audio_stays_continuous() {
     init();
     let ppm = 800.0;
-    let mut config = omt::SenderConfig::new("gst-drift", 320, 180, (30, 1));
+    let mut config = omt::SenderConfig::new("gst-drift", 1920, 1080, (30, 1));
     config.port = 9796;
     config.advertise = false;
     let sender = Arc::new(Mutex::new(omt::Sender::new(config).unwrap()));
@@ -191,7 +191,7 @@ fn drift_is_measured_and_audio_stays_continuous() {
                 // 30 fps of real time, stamped by a clock running fast.
                 let real = n as f64 / 30.0;
                 let ts = (real * (1.0 + ppm * 1e-6) * 1e7) as i64;
-                let mut px = vec![128u8; 320 * 180 * 2];
+                let mut px = vec![128u8; 1920 * 1080 * 2];
                 let mut s = sender.lock().unwrap();
                 s.send_video(omt::PixelFormat::Uyvy, &mut px, 640, ts)
                     .unwrap();

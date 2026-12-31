@@ -30,7 +30,7 @@ fn device_provider_lists_an_advertised_sink() {
     init();
     omt::discovery::set_machine_name("GSTTEST");
     let sender = pipeline(
-        "videotestsrc is-live=true ! video/x-raw,format=UYVY,width=320,height=180 !          omtvideosink omt-name=DeviceCheck port=9792 product-name=CheckProduct manufacturer=Meros",
+        "videotestsrc is-live=true ! video/x-raw,format=UYVY,width=1920,height=1080 !          omtvideosink omt-name=DeviceCheck port=9792 product-name=CheckProduct manufacturer=Meros",
     );
     sender.set_state(gst::State::Playing).unwrap();
     std::thread::sleep(Duration::from_secs(1));

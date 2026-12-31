@@ -618,6 +618,7 @@ dependencies = [
  "mdns-sd",
  "peer-watch",
  "socket2",
+ "test-picture",
  "tokio",
 ]
 
