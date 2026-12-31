@@ -217,12 +217,37 @@ pub struct Sender {
     accept_thread: Option<JoinHandle<()>>,
 }
 
+/// Has the encoder and the buffer for its frames touch all their memory, by
+/// encoding noise. Otherwise the first picture does it, and comes up to two
+/// frame times late at 2160p60.
+fn warm_up(encoder: &mut VmxInstance, encoded: &mut Vec<u8>, width: i32, height: i32) {
+    let mut seed = 1u32;
+    let line: Vec<u8> = std::iter::repeat_with(|| {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed as u8
+    })
+    .take(width as usize * 2)
+    .collect();
+    let mut noise = line.repeat(height as usize);
+    encoded.resize((width * height * 4) as usize, 0);
+    if encoder.encode_uyvy(&mut noise, width * 2).is_ok() {
+        encoder.save_to(encoded);
+    }
+    // The noise had an effect on it; this is what an encoder starts with.
+    encoder.set_quality(80);
+}
+
 impl Sender {
     pub fn new(config: SenderConfig) -> Result<Self, Error> {
         // Fail fast on a configured size the codec rejects; a 0x0 config is
         // allowed and means "set later with set_video_format".
+        let mut encoded = Vec::new();
         let encoder = if config.width > 0 && config.height > 0 {
-            Some(Self::encoder_for(&config)?)
+            let mut encoder = Self::encoder_for(&config)?;
+            warm_up(&mut encoder, &mut encoded, config.width, config.height);
+            Some(encoder)
         } else {
             None
         };
@@ -256,7 +281,7 @@ impl Sender {
         };
         Ok(Self {
             encoder,
-            encoded: Vec::new(),
+            encoded,
             shared,
             config,
             port,
