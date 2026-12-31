@@ -739,3 +739,27 @@ fn read_from_receiver(mut stream: TcpStream, state: &ClientState, shared: &Share
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Warming the encoder up leaves no trace in the pictures.
+    #[test]
+    fn a_warm_encoder_makes_the_same_pictures() {
+        let (w, h) = (1280, 720);
+        let picture = |n: usize| -> Vec<u8> { (0..w * h * 2).map(|i| ((i / 7 + i / 2560 * 3 + n * 40) % 200 + 20) as u8).collect() };
+        for profile in [VmxProfile::OmtLq, VmxProfile::OmtSq, VmxProfile::OmtHq] {
+            let new = || VmxInstance::new(w as i32, h as i32, profile, VmxColorSpace::Bt709).unwrap();
+            let (mut cold, mut warm) = (new(), new());
+            let (mut a, mut b) = (vec![0; w * h * 4], Vec::new());
+            warm_up(&mut warm, &mut b, w as i32, h as i32);
+            for n in 0..5 {
+                cold.encode_uyvy(&mut picture(n), w as i32 * 2).unwrap();
+                warm.encode_uyvy(&mut picture(n), w as i32 * 2).unwrap();
+                let (la, lb) = (cold.save_to(&mut a), warm.save_to(&mut b));
+                assert!(la > 0 && a[..la as usize] == b[..lb as usize], "{profile:?}, picture {n}: {la} and {lb} bytes");
+            }
+        }
+    }
+}
