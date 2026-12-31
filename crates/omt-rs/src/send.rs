@@ -381,13 +381,15 @@ impl Sender {
         self.send_encoded(result, flags, timestamp)
     }
 
-    /// Sends one frame of 8-bit R, G, B, A per pixel as an opaque picture, like
-    /// [`Self::send_video`]. Needs no change of the bytes' order beforehand,
-    /// which at 2160p takes as long as the encoding.
+    /// Sends one frame of 8-bit R, G, B, A per pixel, like [`Self::send_video`]:
+    /// with `alpha` flagged so that receivers can key on it (the color not
+    /// multiplied by it), else as an opaque picture. Needs no change of the
+    /// bytes' order beforehand, which at 2160p takes as long as the encoding.
     pub fn send_rgba(
         &mut self,
         pixels: &[u8],
         stride: i32,
+        alpha: bool,
         timestamp: i64,
     ) -> Result<SendOutcome, Error> {
         let (w, h) = (self.config.width, self.config.height);
@@ -400,8 +402,13 @@ impl Sender {
                 pixels.len()
             )));
         }
-        let result = self.encoder.as_mut().unwrap().encode_rgbx(pixels, stride);
-        self.send_encoded(result, 0, timestamp)
+        let encoder = self.encoder.as_mut().unwrap();
+        let (result, flags) = if alpha {
+            (encoder.encode_rgba(pixels, stride), video_flags::ALPHA)
+        } else {
+            (encoder.encode_rgbx(pixels, stride), 0)
+        };
+        self.send_encoded(result, flags, timestamp)
     }
 
     /// Hands the frame that the encoder made to every receiver.

@@ -21,6 +21,7 @@ VMX_EncodeYV12
 VMX_EncodeBGRA
 VMX_EncodeBGRX
 VMX_EncodeRGBX
+VMX_EncodeRGBA
 VMX_EncodeUYVA
 VMX_EncodeP216
 VMX_EncodePA16

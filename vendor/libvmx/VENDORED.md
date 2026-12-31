@@ -53,8 +53,8 @@ Ten, kept as small as possible so an upstream refresh is easy to re-apply:
   had the same. Those rows repeat the last one now. Decoders cut them off as
   before.
 - `src/vmxcodec.cpp`, `src/vmxcodec.h`, `src/vmxcodec_common.h`,
-  `exports.def` — `VMX_EncodeRGBX`, which takes red first and blue third with
-  the color factors in that order. Swapping the bytes beforehand took longer
+  `exports.def` — `VMX_EncodeRGBX` and `VMX_EncodeRGBA`, which take red first
+  and blue third with the color factors in that order. Swapping the bytes beforehand took longer
   than encoding at 2160p.
 
 ## Compiler flags on x86-64

@@ -112,6 +112,7 @@ typedef enum {
 	VMX_IMAGE_P216,
 	VMX_IMAGE_PA16,
 	VMX_IMAGE_RGBX,
+	VMX_IMAGE_RGBA,
 } VMX_IMAGE_FORMAT;
 
 typedef struct VMX_SLICE_DATA
@@ -405,7 +406,8 @@ VMX_API VMX_ERR VMX_EncodeBGRA(VMX_INSTANCE* instance, BYTE* src, int stride, in
 * @param[in] interlaced 1 if interlaced, 0 if progressive
 */
 VMX_API VMX_ERR VMX_EncodeBGRX(VMX_INSTANCE* instance, BYTE* src, int stride, int interlaced);
-//As VMX_EncodeBGRX, with the bytes in the order R, G, B, X
+//As VMX_EncodeBGRA and VMX_EncodeBGRX, with red first and blue third
+VMX_API VMX_ERR VMX_EncodeRGBA(VMX_INSTANCE* instance, BYTE* src, int stride, int interlaced);
 VMX_API VMX_ERR VMX_EncodeRGBX(VMX_INSTANCE* instance, BYTE* src, int stride, int interlaced);
 
 /**

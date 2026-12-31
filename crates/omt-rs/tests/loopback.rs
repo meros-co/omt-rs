@@ -68,39 +68,58 @@ fn pump<T>(
 }
 
 #[test]
-fn a_picture_with_red_first_arrives_with_its_colors() {
-    let mut tx = sender("loopback-rgba");
-    let mut rx = connect(&tx, ReceiverOptions::default());
-    let src = gradient();
-    let rgba: Vec<u8> = src
-        .chunks_exact(4)
-        .flat_map(|p| [p[2], p[1], p[0], p[3]])
-        .collect();
-    assert!(tx.send_rgba(&rgba[4..], W * 4, 0).is_err(), "too short");
-    let frame = pump(
-        &mut rx,
-        |ts| {
-            tx.send_rgba(&rgba, W * 4, ts).unwrap();
-        },
-        |f| match f {
-            Frame::Video(v) => Some(v),
-            _ => None,
-        },
-    )
-    .expect("no video frame arrived");
-    assert_eq!(frame.header.flags & video_flags::ALPHA, 0);
-    let mut out = vec![0u8; DecodeFormat::Bgra.frame_size(W, H)];
-    VmxDecoder::new()
-        .decode(&frame.data, W, H, DecodeFormat::Bgra, &mut out, W * 4)
-        .expect("decode");
-    let off: u64 = src
-        .chunks_exact(4)
-        .zip(out.chunks_exact(4))
-        .map(|(a, b)| (0..3).map(|c| u64::from(a[c].abs_diff(b[c]))).sum::<u64>())
-        .sum();
-    let mean = off as f64 / f64::from(W * H * 3);
-    // As for blue first, below.
-    assert!(mean < 8.0, "mean absolute error {mean:.2}");
+fn a_picture_with_red_first_arrives_with_its_colors_and_alpha() {
+    for alpha in [false, true] {
+        let mut tx = sender("loopback-rgba");
+        let mut rx = connect(&tx, ReceiverOptions::default());
+        let mut src = gradient();
+        for (n, px) in src.chunks_exact_mut(4).enumerate() {
+            px[3] = if n % W as usize > W as usize / 2 { 40 } else { 255 };
+        }
+        let rgba: Vec<u8> = src
+            .chunks_exact(4)
+            .flat_map(|p| [p[2], p[1], p[0], p[3]])
+            .collect();
+        assert!(
+            tx.send_rgba(&rgba[4..], W * 4, alpha, 0).is_err(),
+            "too short"
+        );
+        let frame = pump(
+            &mut rx,
+            |ts| {
+                tx.send_rgba(&rgba, W * 4, alpha, ts).unwrap();
+            },
+            |f| match f {
+                Frame::Video(v) => Some(v),
+                _ => None,
+            },
+        )
+        .expect("no video frame arrived");
+        assert_eq!(frame.header.flags & video_flags::ALPHA != 0, alpha);
+        let format = if alpha {
+            DecodeFormat::Bgra
+        } else {
+            DecodeFormat::Bgrx
+        };
+        let mut out = vec![0u8; format.frame_size(W, H)];
+        VmxDecoder::new()
+            .decode(&frame.data, W, H, format, &mut out, W * 4)
+            .expect("decode");
+        for channel in 0..4 {
+            let off: u64 = src
+                .chunks_exact(4)
+                .zip(out.chunks_exact(4))
+                .map(|(a, b)| match channel {
+                    3 if !alpha => (255, b[3]),
+                    c => (a[c], b[c]),
+                })
+                .map(|(a, b)| u64::from(a.abs_diff(b)))
+                .sum();
+            let mean = off as f64 / f64::from(W * H);
+            // As for blue first, below; a channel by itself may be off more.
+            assert!(mean < 12.0, "alpha {alpha}, channel {channel}: {mean:.2}");
+        }
+    }
 }
 
 #[test]

@@ -1436,8 +1436,11 @@ void VMX_EncodeSlices(VMX_INSTANCE* instance, int startIndex, int count)
 			}
 			break;
 		case VMX_IMAGE_BGRA:
+		case VMX_IMAGE_RGBA:
 			colorTable = RGB_YUV_709;
 			if (instance->ColorSpace == VMX_COLORSPACE_BT601) colorTable = RGB_YUV_601;
+			if (instance->ImageFormat == VMX_IMAGE_RGBA)
+				colorTable = (instance->ColorSpace == VMX_COLORSPACE_BT601) ? BGR_YUV_601 : BGR_YUV_709;
 			for (int i = startIndex; i < (startIndex + count); i++)
 			{
 				VMX_SLICE_SET* s = instance->Slices[i];
@@ -1645,8 +1648,11 @@ void VMX_EncodeSlices(VMX_INSTANCE* instance, int startIndex, int count)
 			}
 			break;
 		case VMX_IMAGE_BGRA:
+		case VMX_IMAGE_RGBA:
 			colorTable = RGB_YUV_709;
 			if (instance->ColorSpace == VMX_COLORSPACE_BT601) colorTable = RGB_YUV_601;
+			if (instance->ImageFormat == VMX_IMAGE_RGBA)
+				colorTable = (instance->ColorSpace == VMX_COLORSPACE_BT601) ? BGR_YUV_601 : BGR_YUV_709;
 			for (int i = startIndex; i < (startIndex + count); i++)
 			{
 				VMX_SLICE_SET* s = instance->Slices[i];
@@ -1840,6 +1846,19 @@ VMX_API VMX_ERR VMX_EncodeBGRX(VMX_INSTANCE* instance, BYTE* src, int stride, in
 	VMX_ResetStream(instance);
 	VMX_ConfigureInterlaced(instance, interlaced);
 	instance->ImageFormat = VMX_IMAGE_BGRX;
+	instance->ImageData = src;
+	instance->ImageStride = stride;
+	VMX_EncodePlanes(instance);
+	return VMX_ERR_OK;
+}
+
+VMX_API VMX_ERR VMX_EncodeRGBA(VMX_INSTANCE* instance, BYTE* src, int stride, int interlaced)
+{
+	if (!instance) return VMX_ERR_INVALID_INSTANCE;
+	if (stride < (instance->Planes[0].Size.width * 4)) return VMX_ERR_INVALID_PARAMETERS;
+	VMX_ResetStream(instance);
+	VMX_ConfigureInterlaced(instance, interlaced);
+	instance->ImageFormat = VMX_IMAGE_RGBA;
 	instance->ImageData = src;
 	instance->ImageStride = stride;
 	VMX_EncodePlanes(instance);

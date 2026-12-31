@@ -71,6 +71,12 @@ unsafe extern "C" {
         stride: c_int,
         interlaced: c_int,
     ) -> c_int;
+    fn VMX_EncodeRGBA(
+        instance: *mut c_void,
+        src: *mut c_uchar,
+        stride: c_int,
+        interlaced: c_int,
+    ) -> c_int;
     fn VMX_EncodeBGRA(
         instance: *mut c_void,
         src: *mut c_uchar,
@@ -187,6 +193,13 @@ impl VmxInstance {
     pub fn encode_rgbx(&mut self, src: &[u8], stride: i32) -> Result<(), i32> {
         // The codec only reads it.
         let err = unsafe { VMX_EncodeRGBX(self.ptr, src.as_ptr().cast_mut(), stride, 0) };
+        if err == VMX_ERR_OK { Ok(()) } else { Err(err) }
+    }
+
+    /// R, G, B, A per pixel, with the alpha.
+    pub fn encode_rgba(&mut self, src: &[u8], stride: i32) -> Result<(), i32> {
+        // The codec only reads it.
+        let err = unsafe { VMX_EncodeRGBA(self.ptr, src.as_ptr().cast_mut(), stride, 0) };
         if err == VMX_ERR_OK { Ok(()) } else { Err(err) }
     }
 
@@ -394,7 +407,7 @@ mod tests {
     /// Red first or blue first: the encoder makes the same frame, at sizes with
     /// and without padded rows, progressive and interlaced.
     #[test]
-    fn rgbx_is_encoded_like_the_same_picture_in_bgrx() {
+    fn red_first_is_encoded_like_the_same_picture_with_blue_first() {
         for (w, h) in [
             (1920, 1080),
             (3840, 2160),
@@ -414,29 +427,20 @@ mod tests {
                 .chunks_exact(4)
                 .flat_map(|p| [p[2], p[1], p[0], p[3]])
                 .collect();
+            let layouts: [[Encode; 2]; 2] = [
+                [VMX_EncodeRGBX, VMX_EncodeBGRX],
+                [VMX_EncodeRGBA, VMX_EncodeBGRA],
+            ];
             for color_space in [VmxColorSpace::Bt709, VmxColorSpace::Bt601] {
-                for interlaced in [0, 1] {
-                    let new = || {
-                        VmxInstance::new(w as i32, h as i32, VmxProfile::OmtSq, color_space)
-                            .unwrap()
-                    };
-                    let (mut one, mut other) = (new(), new());
-                    let stride = w as i32 * 4;
-                    unsafe {
-                        assert_eq!(
-                            VMX_EncodeRGBX(one.ptr, rgbx.as_ptr().cast_mut(), stride, interlaced),
-                            0
-                        );
-                        assert_eq!(
-                            VMX_EncodeBGRX(other.ptr, bgrx.as_mut_ptr(), stride, interlaced),
-                            0
-                        );
-                    }
-                    let (one, other) = (saved(&mut one, (w, h)), saved(&mut other, (w, h)));
-                    assert!(
-                        one == other,
-                        "{w}x{h} {color_space:?} interlaced {interlaced}"
-                    );
+                for (interlaced, alpha) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                    let [one, other] = [(0, rgbx.as_ptr().cast_mut()), (1, bgrx.as_mut_ptr())].map(|(n, src)| {
+                        let (w, h) = (w as i32, h as i32);
+                        let mut vmx = VmxInstance::new(w, h, VmxProfile::OmtSq, color_space).unwrap();
+                        let encode = layouts[alpha][n];
+                        assert_eq!(unsafe { encode(vmx.ptr, src, w * 4, interlaced) }, VMX_ERR_OK);
+                        saved(&mut vmx, (w as usize, h as usize))
+                    });
+                    assert!(one == other, "{w}x{h} {color_space:?} interlaced {interlaced} alpha {alpha}");
                 }
             }
         }
