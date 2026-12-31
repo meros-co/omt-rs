@@ -170,8 +170,45 @@ struct Stream {
     origin_ns: i64,
     produced: u64,
     next_ts: i64,
-    /// Last input sample per channel, for interpolating across buffers.
-    last: Vec<f32>,
+}
+
+/// Samples the filter reaches to each side.
+const HALF: usize = 32;
+/// Steps between two samples that the filter is worked out for.
+const PHASES: usize = 512;
+
+/// `input` at `at` plus `frac`, through a windowed sinc, which keeps the highs
+/// that a straight line between two samples takes away.
+fn sample(input: &[f32], at: usize, frac: f64) -> f32 {
+    static FILTER: std::sync::OnceLock<Vec<[f32; 2 * HALF]>> = std::sync::OnceLock::new();
+    if frac == 0.0 {
+        return input[at];
+    }
+    let filter = FILTER.get_or_init(|| {
+        let row = |phase: usize| {
+            let mut row = [0f64; 2 * HALF];
+            for (k, w) in row.iter_mut().enumerate() {
+                let t = k as f64 + 1.0 - HALF as f64 - phase as f64 / PHASES as f64;
+                let u = std::f64::consts::PI * t;
+                let sinc = if t == 0.0 { 1.0 } else { u.sin() / u };
+                // Blackman's window.
+                let v = u / HALF as f64;
+                *w = sinc * (0.42 + 0.5 * v.cos() + 0.08 * (2.0 * v).cos());
+            }
+            let sum: f64 = row.iter().sum();
+            row.map(|w| (w / sum) as f32)
+        };
+        (0..=PHASES).map(row).collect()
+    });
+    let phase = frac * PHASES as f64;
+    let (row, t) = (phase as usize, phase.fract() as f32);
+    let last = input.len() - 1;
+    (0..2 * HALF)
+        .map(|k| {
+            let w = filter[row][k] + (filter[row + 1][k] - filter[row][k]) * t;
+            w * input[(at + 1 + k).saturating_sub(HALF).min(last)]
+        })
+        .sum()
 }
 
 /// One resampled buffer.
@@ -227,7 +264,6 @@ impl DriftResampler {
                 origin_ns: start_ns,
                 produced: 0,
                 next_ts: ts,
-                last: (0..channels).map(|c| planar[c * spc]).collect(),
             });
         }
         let s = self.stream.as_mut().unwrap();
@@ -242,24 +278,24 @@ impl DriftResampler {
             frames = spc;
         }
 
+        // The first and the last samples stay as they are, so the buffer joins
+        // its neighbours; what is added or left out is spread over the middle.
+        let margin = HALF.min(spc / 4).min(frames / 4);
+        let (from, to) = (margin, frames - margin);
+        let shift = spc as f64 - frames as f64;
         let mut out = vec![0f32; frames * channels];
-        if frames > 0 {
-            // Inputs y_0 = previous buffer's last sample, y_1..=y_spc = this
-            // buffer; output k samples position (k + 1) * step, which lands
-            // exactly on y_spc for the last output when frames == spc.
-            let step = spc as f64 / frames as f64;
-            for c in 0..channels {
-                let plane = &planar[c * spc..(c + 1) * spc];
-                let y = |i: usize| if i == 0 { s.last[c] } else { plane[i - 1] };
-                for k in 0..frames {
-                    let pos = (k + 1) as f64 * step;
-                    let i = (pos.floor() as usize).min(spc);
-                    let frac = (pos - i as f64) as f32;
-                    let a = y(i);
-                    let b = if i < spc { y(i + 1) } else { a };
-                    out[k * channels + c] = a + (b - a) * frac;
-                }
-                s.last[c] = plane[spc - 1];
+        for (k, out) in out.chunks_exact_mut(channels).enumerate() {
+            let moved = if k < from {
+                0.0
+            } else if k >= to {
+                shift
+            } else {
+                shift * (k - from) as f64 / (to - from) as f64
+            };
+            let pos = k as f64 + moved;
+            let at = pos.floor();
+            for (c, out) in out.iter_mut().enumerate() {
+                *out = sample(&planar[c * spc..][..spc], at as usize, pos - at);
             }
         }
         let pts_ns = s.origin_ns + (s.produced as f64 * 1e9 / rate as f64).round() as i64;
@@ -385,6 +421,33 @@ mod tests {
         let frame_ns = 1e9 / 30.0;
         assert!(worst_av < frame_ns, "A/V drifted {:.2} ms", worst_av / 1e6);
         assert!((clock.drift_ppm() - ppm).abs() < 2.0);
+    }
+
+    /// A tone of 15 kHz stays as loud as it was while the sender's clock is
+    /// followed, and nothing clicks where buffers join.
+    #[test]
+    fn following_the_clock_keeps_the_highs() {
+        for ppm in [200.0, -200.0] {
+            let mut clock = ClockRecovery::new();
+            let mut r = DriftResampler::new();
+            let (rate, spc) = (48_000, 1600usize);
+            let mut heard: Vec<f64> = Vec::new();
+            let mut changed = 0;
+            for n in 0..3000i64 {
+                let ts = n * spc as i64 * TICKS_PER_SECOND / i64::from(rate);
+                let turn = std::f64::consts::TAU * 15_000.0 / f64::from(rate);
+                let planar: Vec<f32> = (0..spc).map(|i| (turn * (n as f64 * spc as f64 + i as f64)).sin() as f32).collect();
+                let arrival = ts as f64 * 100.0 * (1.0 + ppm * 1e-6);
+                let out = r.process(&mut clock, &planar, rate, 1, ts, arrival as i64);
+                changed += i32::from(out.frames != spc);
+                heard.extend(out.interleaved.iter().map(|s| f64::from(*s)));
+            }
+            assert!(changed > 500, "{ppm} ppm changed only {changed} buffers");
+            for (n, part) in heard.chunks_exact(160).enumerate() {
+                let level = (part.iter().map(|s| s * s).sum::<f64>() / 80.0).sqrt();
+                assert!((level - 1.0).abs() < 0.01, "{ppm} ppm: {level} in part {n}");
+            }
+        }
     }
 
     #[test]
