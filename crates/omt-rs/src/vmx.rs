@@ -95,6 +95,24 @@ unsafe extern "C" {
         stride: c_int,
         interlaced: c_int,
     ) -> c_int;
+    fn VMX_EncodeNV12(
+        instance: *mut c_void,
+        y: *mut c_uchar,
+        y_stride: c_int,
+        uv: *mut c_uchar,
+        uv_stride: c_int,
+        interlaced: c_int,
+    ) -> c_int;
+    fn VMX_EncodeYV12(
+        instance: *mut c_void,
+        y: *mut c_uchar,
+        y_stride: c_int,
+        u: *mut c_uchar,
+        u_stride: c_int,
+        v: *mut c_uchar,
+        v_stride: c_int,
+        interlaced: c_int,
+    ) -> c_int;
     fn VMX_SetQuality(instance: *mut c_void, q: c_int);
     fn VMX_SetThreads(instance: *mut c_void, num_threads: c_int);
 }
@@ -210,6 +228,56 @@ impl VmxInstance {
 
     pub fn encode_uyva(&mut self, src: &mut [u8], stride: i32) -> Result<(), i32> {
         let err = unsafe { VMX_EncodeUYVA(self.ptr, src.as_mut_ptr(), stride, 0) };
+        if err == VMX_ERR_OK { Ok(()) } else { Err(err) }
+    }
+
+    /// 4:2:0 with a Y plane and a half-height plane of interleaved U and V
+    /// (NV12). The codec doubles each chroma row to its own 4:2:2.
+    pub fn encode_nv12(
+        &mut self,
+        y: &[u8],
+        y_stride: i32,
+        uv: &[u8],
+        uv_stride: i32,
+    ) -> Result<(), i32> {
+        // The codec only reads them.
+        let err = unsafe {
+            VMX_EncodeNV12(
+                self.ptr,
+                y.as_ptr().cast_mut(),
+                y_stride,
+                uv.as_ptr().cast_mut(),
+                uv_stride,
+                0,
+            )
+        };
+        if err == VMX_ERR_OK { Ok(()) } else { Err(err) }
+    }
+
+    /// 4:2:0 with separate Y, U and V planes, U and V at half the width and
+    /// height: I420, or YV12 with its planes given in Y, U, V order.
+    pub fn encode_yuv420(
+        &mut self,
+        y: &[u8],
+        y_stride: i32,
+        u: &[u8],
+        u_stride: i32,
+        v: &[u8],
+        v_stride: i32,
+    ) -> Result<(), i32> {
+        // The codec only reads them.
+        let err = unsafe {
+            VMX_EncodeYV12(
+                self.ptr,
+                y.as_ptr().cast_mut(),
+                y_stride,
+                u.as_ptr().cast_mut(),
+                u_stride,
+                v.as_ptr().cast_mut(),
+                v_stride,
+                0,
+            )
+        };
         if err == VMX_ERR_OK { Ok(()) } else { Err(err) }
     }
 }
@@ -457,24 +525,6 @@ mod tests {
         fn VMX_EncodeYUY2(i: *mut c_void, src: *mut c_uchar, stride: c_int, il: c_int) -> c_int;
         fn VMX_EncodeP216(i: *mut c_void, src: *mut c_uchar, stride: c_int, il: c_int) -> c_int;
         fn VMX_EncodePA16(i: *mut c_void, src: *mut c_uchar, stride: c_int, il: c_int) -> c_int;
-        fn VMX_EncodeNV12(
-            instance: *mut c_void,
-            y: *mut c_uchar,
-            y_stride: c_int,
-            uv: *mut c_uchar,
-            uv_stride: c_int,
-            interlaced: c_int,
-        ) -> c_int;
-        fn VMX_EncodeYV12(
-            instance: *mut c_void,
-            y: *mut c_uchar,
-            y_stride: c_int,
-            u: *mut c_uchar,
-            u_stride: c_int,
-            v: *mut c_uchar,
-            v_stride: c_int,
-            interlaced: c_int,
-        ) -> c_int;
     }
 
     /// The codec's two paths: the one this processor gets, and on x86-64 also

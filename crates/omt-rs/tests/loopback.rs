@@ -122,6 +122,103 @@ fn a_picture_with_red_first_arrives_with_its_colors_and_alpha() {
     }
 }
 
+/// Smooth 4:2:0 planes: Y across, U down, V across the other way, so a U and
+/// V mixed up or a chroma row out of place shows.
+fn yuv420() -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    let (cw, ch) = (W / 2, H / 2);
+    let y = (0..H)
+        .flat_map(|_| (0..W).map(|x| (16 + x * 219 / W) as u8))
+        .collect();
+    let u = (0..ch)
+        .flat_map(|r| (0..cw).map(move |_| (32 + r * 192 / ch) as u8))
+        .collect();
+    let v = (0..ch)
+        .flat_map(|_| (0..cw).map(|c| (224 - c * 192 / cw) as u8))
+        .collect();
+    (y, u, v)
+}
+
+/// The mean absolute error of a UYVY picture against the 4:2:0 planes it was
+/// sent from, over its Y, U and V bytes.
+fn off_from_yuv420(uyvy: &[u8], (y, u, v): &(Vec<u8>, Vec<u8>, Vec<u8>)) -> f64 {
+    let (w, h) = (W as usize, H as usize);
+    let mut off = 0u64;
+    for row in 0..h {
+        for pair in 0..w / 2 {
+            let p = &uyvy[(row * w + pair * 2) * 2..][..4];
+            let c = (row / 2) * (w / 2) + pair;
+            let at = row * w + pair * 2;
+            off += u64::from(p[0].abs_diff(u[c]))
+                + u64::from(p[1].abs_diff(y[at]))
+                + u64::from(p[2].abs_diff(v[c]))
+                + u64::from(p[3].abs_diff(y[at + 1]));
+        }
+    }
+    off as f64 / (w * h * 2) as f64
+}
+
+fn decoded_uyvy(data: &[u8]) -> Vec<u8> {
+    let mut out = vec![0u8; DecodeFormat::Uyvy.frame_size(W, H)];
+    VmxDecoder::new()
+        .decode(data, W, H, DecodeFormat::Uyvy, &mut out, W * 2)
+        .expect("decode");
+    out
+}
+
+#[test]
+fn an_nv12_picture_arrives_with_its_colors() {
+    let mut tx = sender("loopback-nv12");
+    let mut rx = connect(&tx, ReceiverOptions::default());
+    let planes = yuv420();
+    let (y, u, v) = &planes;
+    let uv: Vec<u8> = u.iter().zip(v).flat_map(|(&u, &v)| [u, v]).collect();
+    assert!(tx.send_nv12(y, W, &uv[2..], W, 0).is_err(), "too short");
+    assert!(
+        tx.send_nv12(y, W - 1, &uv, W, 0).is_err(),
+        "stride too small"
+    );
+    let frame = pump(
+        &mut rx,
+        |ts| {
+            tx.send_nv12(y, W, &uv, W, ts).unwrap();
+        },
+        |f| match f {
+            Frame::Video(v) => Some(v),
+            _ => None,
+        },
+    )
+    .expect("no video frame arrived");
+    assert_eq!(frame.header.flags & video_flags::ALPHA, 0);
+    let mean = off_from_yuv420(&decoded_uyvy(&frame.data), &planes);
+    assert!(mean < 2.0, "mean absolute error {mean:.2}");
+}
+
+#[test]
+fn an_i420_picture_arrives_with_its_colors() {
+    let mut tx = sender("loopback-i420");
+    let mut rx = connect(&tx, ReceiverOptions::default());
+    let planes = yuv420();
+    let (y, u, v) = &planes;
+    let c = W / 2;
+    assert!(
+        tx.send_yuv420(y, W, u, c, &v[1..], c, 0).is_err(),
+        "too short"
+    );
+    let frame = pump(
+        &mut rx,
+        |ts| {
+            tx.send_yuv420(y, W, u, c, v, c, ts).unwrap();
+        },
+        |f| match f {
+            Frame::Video(v) => Some(v),
+            _ => None,
+        },
+    )
+    .expect("no video frame arrived");
+    let mean = off_from_yuv420(&decoded_uyvy(&frame.data), &planes);
+    assert!(mean < 2.0, "mean absolute error {mean:.2}");
+}
+
 #[test]
 fn video_arrives_and_decodes_to_the_same_picture() {
     let mut tx = sender("loopback-video");

@@ -239,6 +239,23 @@ fn warm_up(encoder: &mut VmxInstance, encoded: &mut Vec<u8>, width: i32, height:
     encoder.set_quality(80);
 }
 
+/// That a plane of a picture has rows of at least `width` bytes and holds
+/// `rows` of them.
+fn check_plane(name: &str, plane: &[u8], stride: i32, width: i32, rows: i32) -> Result<(), Error> {
+    if stride < width {
+        return Err(Error::Codec(format!(
+            "a stride of {stride} is too small for the {width} bytes of a row of the {name} plane"
+        )));
+    }
+    if plane.len() < stride as usize * rows.max(0) as usize {
+        return Err(Error::Codec(format!(
+            "{} bytes is too small for the {rows} rows of the {name} plane",
+            plane.len()
+        )));
+    }
+    Ok(())
+}
+
 impl Sender {
     pub fn new(config: SenderConfig) -> Result<Self, Error> {
         // Fail fast on a configured size the codec rejects; a 0x0 config is
@@ -434,6 +451,62 @@ impl Sender {
             (encoder.encode_rgbx(pixels, stride), 0)
         };
         self.send_encoded(result, flags, timestamp)
+    }
+
+    /// Sends one 4:2:0 frame as NV12, like [`Self::send_video`]: a Y plane and
+    /// a half-height plane of interleaved U and V, each with its own stride,
+    /// as hardware decoders and capture devices deliver it. Needs no
+    /// conversion to 4:2:2 beforehand.
+    pub fn send_nv12(
+        &mut self,
+        y: &[u8],
+        y_stride: i32,
+        uv: &[u8],
+        uv_stride: i32,
+        timestamp: i64,
+    ) -> Result<SendOutcome, Error> {
+        let (w, h) = (self.config.width, self.config.height);
+        check_plane("Y", y, y_stride, w, h)?;
+        check_plane("UV", uv, uv_stride, w + (w & 1), (h + 1) / 2)?;
+        if self.encoder.is_none() {
+            self.encoder = Some(Self::encoder_for(&self.config)?);
+        }
+        let result = self
+            .encoder
+            .as_mut()
+            .unwrap()
+            .encode_nv12(y, y_stride, uv, uv_stride);
+        self.send_encoded(result, 0, timestamp)
+    }
+
+    /// Sends one 4:2:0 frame with separate Y, U and V planes, like
+    /// [`Self::send_video`]: I420, or YV12 with its planes given in Y, U, V
+    /// order. U and V are half the width and height.
+    #[allow(clippy::too_many_arguments)]
+    pub fn send_yuv420(
+        &mut self,
+        y: &[u8],
+        y_stride: i32,
+        u: &[u8],
+        u_stride: i32,
+        v: &[u8],
+        v_stride: i32,
+        timestamp: i64,
+    ) -> Result<SendOutcome, Error> {
+        let (w, h) = (self.config.width, self.config.height);
+        let (cw, ch) = ((w + 1) / 2, (h + 1) / 2);
+        check_plane("Y", y, y_stride, w, h)?;
+        check_plane("U", u, u_stride, cw, ch)?;
+        check_plane("V", v, v_stride, cw, ch)?;
+        if self.encoder.is_none() {
+            self.encoder = Some(Self::encoder_for(&self.config)?);
+        }
+        let result = self
+            .encoder
+            .as_mut()
+            .unwrap()
+            .encode_yuv420(y, y_stride, u, u_stride, v, v_stride);
+        self.send_encoded(result, 0, timestamp)
     }
 
     /// Hands the frame that the encoder made to every receiver.

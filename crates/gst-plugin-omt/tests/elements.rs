@@ -199,6 +199,7 @@ fn the_color_space_is_carried_below_hd() {
         (9795, "UYVY", "bt709"),
         (9796, "UYVY", "bt601"),
         (9797, "BGRA", "sRGB"),
+        (9798, "NV12", "bt601"),
     ] {
         let caps = format!(
             "video/x-raw,format={format},colorimetry={colorimetry},\
@@ -232,6 +233,51 @@ fn the_color_space_is_carried_below_hd() {
         check_errors(&receiver);
         receiver.set_state(gst::State::Null).unwrap();
         sender.set_state(gst::State::Null).unwrap();
+    }
+}
+
+/// NV12, I420 and YV12 arrive with the colors the same picture has in UYVY, so
+/// none of them has its U and V mixed up.
+#[test]
+fn planar_4_2_0_arrives_like_uyvy() {
+    init();
+    let center = |port: u16, format: &str| -> [u8; 4] {
+        let sender = pipeline(&format!(
+            "videotestsrc is-live=true pattern=solid-color foreground-color=0xff5ac828 ! \
+             video/x-raw,format={format},width=1920,height=1080,framerate=25/1 ! \
+             omtvideosink omt-name=gst-420-{format} port={port} advertise=false"
+        ));
+        sender.set_state(gst::State::Playing).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let receiver = pipeline(&format!(
+            "omtvideosrc source=127.0.0.1:{port} ! appsink name=v sync=false"
+        ));
+        receiver.set_state(gst::State::Playing).unwrap();
+        let v = receiver
+            .by_name("v")
+            .unwrap()
+            .downcast::<gst_app::AppSink>()
+            .unwrap();
+        let sample = pull(&v, "video");
+        let caps = sample.caps().unwrap().structure(0).unwrap();
+        assert_eq!(caps.get::<&str>("format").unwrap(), "UYVY");
+        let map = sample.buffer().unwrap().map_readable().unwrap();
+        let px: [u8; 4] = map.as_slice()[(540 * 1920 + 960) * 2..][..4]
+            .try_into()
+            .unwrap();
+        check_errors(&sender);
+        check_errors(&receiver);
+        receiver.set_state(gst::State::Null).unwrap();
+        sender.set_state(gst::State::Null).unwrap();
+        px
+    };
+    let want = center(9803, "UYVY");
+    for (port, format) in [(9804, "NV12"), (9805, "I420"), (9806, "YV12")] {
+        let px = center(port, format);
+        assert!(
+            (0..4).all(|c| px[c].abs_diff(want[c]) <= 3),
+            "{format}: {px:?}, UYVY: {want:?}"
+        );
     }
 }
 

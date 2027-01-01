@@ -127,8 +127,9 @@ gst-launch-1.0 videotestsrc is-live=true ! video/x-raw,format=UYVY ! s.video \
 ```
 
 - `source` is a discovered name (`MACHINE (Name)`) or `host:port`.
-- Video comes out as UYVY, or BGRA with `alpha=true`; sinks take UYVY, BGRA
-  or BGRx, and only BGRA sends an alpha channel. Audio is F32 (sinks take interleaved or non-interleaved).
+- Video comes out as UYVY, or BGRA with `alpha=true`; sinks take UYVY, BGRA,
+  BGRx, and 4:2:0 as NV12, I420 or YV12 (read in place, no conversion), and
+  only BGRA sends an alpha channel. Audio is F32 (sinks take interleaved or non-interleaved).
 - `omtsink` properties: `omt-name`, `port` (0 = 6960 or any free port),
   `quality` (`low`/`standard`/`high`, the VMX bitrate tier at the same
   resolution) and `advertise`.
