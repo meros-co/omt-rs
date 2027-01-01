@@ -45,7 +45,13 @@ pub fn bind_addr(port: u16) -> SocketAddr {
 /// narrow the interface set is better handled by discovering on all of them
 /// than by giving up discovery entirely.
 pub fn restrict_mdns(daemon: &mdns_sd::ServiceDaemon) {
-    let Some(ip) = preferred_interface() else {
+    restrict_mdns_to(daemon, preferred_interface());
+}
+
+/// Pins an mDNS daemon to `ip`, like [`restrict_mdns`], for a sender bound to
+/// an address of its own. No-op for `None`.
+pub(crate) fn restrict_mdns_to(daemon: &mdns_sd::ServiceDaemon, ip: Option<Ipv4Addr>) {
+    let Some(ip) = ip else {
         return;
     };
     use mdns_sd::IfKind;

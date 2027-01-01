@@ -12,6 +12,8 @@ use crate::shared::{self, DEFAULT_STATS_INTERVAL_MS, Quality, SinkShared};
 pub struct SinkSettings {
     pub omt_name: String,
     pub port: u32,
+    /// The IPv4 address to listen and advertise on; empty for every interface.
+    pub address: String,
     pub quality: Quality,
     pub advertise: bool,
     pub info: omt::SenderInfo,
@@ -23,6 +25,7 @@ impl Default for SinkSettings {
         Self {
             omt_name: "GStreamer".into(),
             port: 0,
+            address: String::new(),
             quality: Quality::Standard,
             advertise: true,
             info: omt::SenderInfo::default(),
@@ -35,9 +38,19 @@ impl SinkSettings {
     /// The sender for these settings, created if needed, with this element's
     /// sender info and statistics interval applied.
     pub fn start(&self, element: &gst::Element) -> Result<Arc<SinkShared>, gst::ErrorMessage> {
+        let address = match self.address.trim() {
+            "" => None,
+            text => Some(text.parse::<std::net::Ipv4Addr>().map_err(|_| {
+                gst::error_msg!(
+                    gst::ResourceError::Settings,
+                    ["address {text:?} is not an IPv4 address"]
+                )
+            })?),
+        };
         let shared = shared::sender(
             &self.omt_name,
             self.port as u16,
+            address,
             self.quality,
             self.advertise,
         )
@@ -82,6 +95,14 @@ pub fn properties() -> Vec<glib::ParamSpec> {
             .nick("Port")
             .blurb("TCP port to listen on (0 = 6960, or any free port if taken)")
             .maximum(65535)
+            .mutable_ready()
+            .build(),
+        glib::ParamSpecString::builder("address")
+            .nick("Address")
+            .blurb(
+                "IPv4 address of the interface to listen and advertise on \
+                 (empty = every interface)",
+            )
             .mutable_ready()
             .build(),
         glib::ParamSpecEnum::builder_with_default("quality", Quality::Standard)
@@ -139,6 +160,7 @@ pub fn set(settings: &mut SinkSettings, value: &glib::Value, pspec: &glib::Param
     match pspec.name() {
         "omt-name" => settings.omt_name = text(),
         "port" => settings.port = value.get().unwrap(),
+        "address" => settings.address = text(),
         "quality" => settings.quality = value.get().unwrap(),
         "advertise" => settings.advertise = value.get().unwrap(),
         "product-name" => settings.info.product_name = text(),
@@ -168,6 +190,7 @@ pub fn get(settings: &SinkSettings, pspec: &glib::ParamSpec) -> glib::Value {
     match pspec.name() {
         "omt-name" => settings.omt_name.to_value(),
         "port" => settings.port.to_value(),
+        "address" => settings.address.to_value(),
         "quality" => settings.quality.to_value(),
         "advertise" => settings.advertise.to_value(),
         "product-name" => settings.info.product_name.to_value(),

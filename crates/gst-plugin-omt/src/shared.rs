@@ -224,12 +224,13 @@ type SinkRegistry = HashMap<(String, u16), Weak<SinkShared>>;
 
 static SENDERS: LazyLock<Mutex<SinkRegistry>> = LazyLock::new(Default::default);
 
-/// The sender publishing `name` (on `port`, 0 = default), created on first
-/// use. Video and audio sinks with the same name share it, so a receiver sees
-/// one source carrying both.
+/// The sender publishing `name` (on `port`, 0 = default, at `address` or on
+/// every interface), created on first use. Video and audio sinks with the same
+/// name share it, so a receiver sees one source carrying both.
 pub fn sender(
     name: &str,
     port: u16,
+    address: Option<std::net::Ipv4Addr>,
     quality: Quality,
     advertise: bool,
 ) -> Result<Arc<SinkShared>, omt::Error> {
@@ -240,6 +241,7 @@ pub fn sender(
     }
     let mut config = omt::SenderConfig::new(name, 0, 0, (30, 1));
     config.port = port;
+    config.bind = address;
     config.profile = quality.profile();
     config.advertise = advertise;
     let shared = Arc::new(SinkShared {
