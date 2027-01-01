@@ -53,7 +53,7 @@ fn sender_program() {
         std::thread::sleep(Duration::from_millis(10));
     }
     std::thread::sleep(Duration::from_millis(500));
-    let (mut px, start, mut blocks) = (Vec::new(), Instant::now(), 0);
+    let (mut px, start, mut blocks, mut slips) = (Vec::new(), Instant::now(), 0, Vec::new());
     for n in 0..SECS * num as u64 / den as u64 {
         clip.draw(n, false, &mut px);
         let at = Duration::from_nanos(n * den as u64 * 1_000_000_000 / num as u64);
@@ -63,7 +63,11 @@ fn sender_program() {
             blocks += 1;
         }
         tx.send_video(PixelFormat::Uyvy, &mut px, w * 2, at.as_nanos() as i64 / 100).unwrap();
+        // How late this picture was handed over: oversleeping, the encoding and
+        // a busy machine, all before the picture is on its way.
+        slips.push(Instant::now().saturating_duration_since(start + at).as_secs_f64() * 1e3);
     }
+    println!("\nslips {}", slips.iter().map(|s| format!("{s:.3}")).collect::<Vec<_>>().join(" "));
     std::thread::sleep(Duration::from_millis(1000));
 }
 
@@ -76,7 +80,9 @@ impl Drop for Program {
     }
 }
 
-fn sender(job: &str) -> (Program, u16) {
+/// The sender's program, its port, and (once it has sent everything) how many
+/// milliseconds after its time it handed each picture over.
+fn sender(job: &str) -> (Program, u16, std::thread::JoinHandle<Vec<f64>>) {
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "sender_program", "--nocapture"])
         .env(JOB, job)
@@ -85,12 +91,15 @@ fn sender(job: &str) -> (Program, u16) {
         .unwrap();
     let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
     let port = lines.find_map(|l| l.unwrap().strip_prefix("port ").map(|p| p.parse().unwrap())).expect("the sender's port");
-    std::thread::spawn(move || lines.for_each(drop));
-    (Program(child), port)
+    let slips = std::thread::spawn(move || {
+        lines.map_while(Result::ok).filter_map(|l| l.strip_prefix("slips ").map(|s| s.split(' ').map(|v| v.parse().unwrap()).collect())).last().unwrap_or_default()
+    });
+    (Program(child), port, slips)
 }
 
-/// Receives everything, and says what is wrong with it.
-fn receiver(port: u16, (w, h): (i32, i32), rate: (u64, u64), decode: bool) -> Vec<String> {
+/// Receives everything, and says what is wrong with it and how late after the
+/// first each picture arrived (by its number), in milliseconds.
+fn receiver(port: u16, (w, h): (i32, i32), rate: (u64, u64), decode: bool) -> (Vec<String>, Vec<(usize, f64)>) {
     let mut rx = BlockingReceiver::connect(&format!("127.0.0.1:{port}"), ReceiverOptions::default()).unwrap();
     rx.set_read_timeout(Some(Duration::from_secs(12))).unwrap();
     let (mut times, mut late, mut pictures, mut blocks) = (Vec::new(), Vec::new(), Vec::new(), 0u64);
@@ -125,12 +134,8 @@ fn receiver(port: u16, (w, h): (i32, i32), rate: (u64, u64), decode: bool) -> Ve
     if blocks as i64 != sent {
         wrong.push(format!("{blocks} blocks of sound of {sent}"));
     }
-    let span = late.iter().fold(f64::MIN, |m, l| m.max(*l)) - late.iter().fold(f64::MAX, |m, l| m.min(*l));
-    eprintln!("{w}x{h} at {rate:?}: {} pictures, arriving within {span:.1} ms, {blocks} blocks of sound", times.len());
-    // The next picture is due by then.
-    if span > 1e3 * rate.1 as f64 / rate.0 as f64 * 2.0 {
-        wrong.push(format!("pictures come up to {span:.1} ms later than others"));
-    }
+    eprintln!("{w}x{h} at {rate:?}: {} pictures, {blocks} blocks of sound", times.len());
+    let arrived = times.iter().zip(&late).filter_map(|(t, l)| Some((want.iter().position(|w| w == t)?, *l))).collect();
     let (clip, mut sent, mut out) = (Clip::new(w as usize, h as usize, Format::Uyvy), Vec::new(), vec![0; DecodeFormat::Uyvy.frame_size(w, h)]);
     let mut decoder = VmxDecoder::new();
     for (n, p) in pictures.iter().enumerate() {
@@ -152,16 +157,33 @@ fn receiver(port: u16, (w, h): (i32, i32), rate: (u64, u64), decode: bool) -> Ve
             }
         }
     }
-    wrong
+    (wrong, arrived)
 }
 
 fn case(size: (i32, i32), rate: (u64, u64), profile: &str, receivers: usize) {
     let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
-    let (_program, port) = sender(&format!("{} {} {} {} {profile} {receivers}", size.0, size.1, rate.0, rate.1));
-    let wrong: Vec<String> = std::thread::scope(|s| {
+    let (_program, port, slips) = sender(&format!("{} {} {} {} {profile} {receivers}", size.0, size.1, rate.0, rate.1));
+    let results: Vec<_> = std::thread::scope(|s| {
         let all: Vec<_> = (0..receivers).map(|n| s.spawn(move || receiver(port, size, rate, n == 0))).collect();
-        all.into_iter().enumerate().flat_map(|(n, r)| r.join().unwrap().into_iter().map(move |w| format!("receiver {n}: {w}"))).collect()
+        all.into_iter().map(|r| r.join().unwrap()).collect()
     });
+    let slips = slips.join().unwrap();
+    assert_eq!(slips.len() as u64, SECS * rate.0 / rate.1, "the sender's account of its pictures");
+    let most = slips.iter().fold(0f64, |m, s| m.max(*s));
+    eprintln!("{size:?} at {rate:?}: the sender handed pictures over up to {most:.1} ms after their time");
+    let mut wrong = Vec::new();
+    for (n, (errors, arrived)) in results.into_iter().enumerate() {
+        wrong.extend(errors.into_iter().map(|w| format!("receiver {n}: {w}")));
+        // From when the sender handed each picture over: how late the sender
+        // itself was (a busy machine) is not the way's doing.
+        let late: Vec<f64> = arrived.iter().map(|&(i, l)| l - slips[i]).collect();
+        let span = late.iter().fold(f64::MIN, |m, l| m.max(*l)) - late.iter().fold(f64::MAX, |m, l| m.min(*l));
+        eprintln!("receiver {n}: pictures arriving within {span:.1} ms of each other");
+        // The next picture is due by then.
+        if span > 1e3 * rate.1 as f64 / rate.0 as f64 * 2.0 {
+            wrong.push(format!("receiver {n}: pictures come up to {span:.1} ms later than others"));
+        }
+    }
     assert!(wrong.is_empty(), "{size:?} at {rate:?}, {profile}:\n{}", wrong.join("\n"));
 }
 

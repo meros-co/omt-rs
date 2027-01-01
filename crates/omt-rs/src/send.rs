@@ -11,7 +11,7 @@
 use std::collections::VecDeque;
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -29,8 +29,16 @@ use crate::vmx::{VmxColorSpace, VmxInstance, VmxProfile};
 /// is taken the sender falls back to an OS-assigned port and advertises that.
 pub const DEFAULT_PORT: u16 = 6960;
 
-/// Frames queued per receiver before newer ones are dropped for it.
+/// Pictures queued per receiver before newer ones are dropped for it.
 const CLIENT_QUEUE: usize = 4;
+
+/// Blocks of sound queued per receiver before newer ones are dropped for it.
+/// Counted apart from the pictures: one connection can carry both (libomt
+/// opens one per kind, omt-rs's receivers one for both), and sound comes in
+/// blocks of 10 ms or so, several per picture, which would otherwise take the
+/// pictures' places and have a picture dropped after a stall of one frame
+/// time. 16 blocks are about as long as 4 pictures at 30 fps.
+const AUDIO_QUEUE: usize = 16;
 
 /// How long a write to a stalled receiver may block its writer thread before
 /// the receiver is dropped.
@@ -189,6 +197,19 @@ struct ClientState {
     alive: AtomicBool,
     /// Metadata waiting for the writer thread, ahead of queued media.
     pending: Mutex<VecDeque<Arc<Vec<u8>>>>,
+    /// Pictures and blocks of sound in the queue to the writer thread.
+    queued_video: AtomicUsize,
+    queued_audio: AtomicUsize,
+}
+
+impl ClientState {
+    /// How many frames of a kind are queued, and how many may be.
+    fn queued(&self, kind: FrameKind) -> (&AtomicUsize, usize) {
+        match kind {
+            FrameKind::Video => (&self.queued_video, CLIENT_QUEUE),
+            FrameKind::Audio => (&self.queued_audio, AUDIO_QUEUE),
+        }
+    }
 }
 
 /// A connected receiver plus the frame types it subscribed to. Per the OMT
@@ -197,7 +218,7 @@ struct ClientState {
 /// so sending every type to every connection corrupts the video channel's
 /// ordering and starves the audio channel.
 struct Client {
-    tx: SyncSender<Arc<Vec<u8>>>,
+    tx: SyncSender<(FrameKind, Arc<Vec<u8>>)>,
     state: Arc<ClientState>,
     /// Kept only to shut the socket down on eviction or teardown, which
     /// unblocks the client's reader and writer threads.
@@ -553,13 +574,21 @@ impl Sender {
             if !subscribed.load(Ordering::Relaxed) {
                 return true; // connected, not (yet) subscribed to this type
             }
-            match c.tx.try_send(blob.clone()) {
+            // Behind: drop this frame for it, keep the receiver.
+            let (queued, limit) = c.state.queued(kind);
+            if queued.load(Ordering::Relaxed) >= limit {
+                outcome.dropped += 1;
+                return true;
+            }
+            queued.fetch_add(1, Ordering::Relaxed);
+            match c.tx.try_send((kind, blob.clone())) {
                 Ok(()) => {
                     outcome.delivered += 1;
                     true
                 }
-                // Behind: drop this frame for it, keep the receiver.
+                // The channel holds both kinds' limits, so only as a safeguard.
                 Err(TrySendError::Full(_)) => {
+                    queued.fetch_sub(1, Ordering::Relaxed);
                     outcome.dropped += 1;
                     true
                 }
@@ -649,7 +678,7 @@ fn start_client(stream: TcpStream, shared: &Arc<Shared>) -> Option<Client> {
     // Blocking writes are fine on this thread and keep each frame atomic on
     // the wire; the caller drops media frames when the queue is full.
     // Metadata goes through `pending`, checked between media frames.
-    let (tx, rx) = sync_channel::<Arc<Vec<u8>>>(CLIENT_QUEUE);
+    let (tx, rx) = sync_channel::<(FrameKind, Arc<Vec<u8>>)>(CLIENT_QUEUE + AUDIO_QUEUE);
     let mut wr = stream.try_clone().ok()?;
     let (wr_state, wr_shared) = (state.clone(), shared.clone());
     std::thread::Builder::new()
@@ -673,7 +702,8 @@ fn start_client(stream: TcpStream, shared: &Arc<Shared>) -> Option<Client> {
                     }
                 }
                 match rx.recv_timeout(Duration::from_millis(20)) {
-                    Ok(buf) => {
+                    Ok((kind, buf)) => {
+                        wr_state.queued(kind).0.fetch_sub(1, Ordering::Relaxed);
                         if !write(&buf) {
                             break;
                         }
@@ -743,6 +773,60 @@ fn read_from_receiver(mut stream: TcpStream, state: &ClientState, shared: &Share
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Sound sent along with the pictures doesn't take their places in a
+    /// receiver's queue: a receiver behind by a few pictures still gets every
+    /// one of them, and the sound too.
+    #[test]
+    fn sound_leaves_the_pictures_their_places_in_the_queue() {
+        let mut config = SenderConfig::new("queue", 64, 64, (30, 1));
+        config.advertise = false;
+        config.bind = Some(std::net::Ipv4Addr::LOCALHOST);
+        let tx = Sender::new(config).unwrap();
+        // A receiver subscribed to both, whose writer hasn't taken anything.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let stream = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let state = Arc::new(ClientState::default());
+        state.video.store(true, Ordering::Relaxed);
+        state.audio.store(true, Ordering::Relaxed);
+        let (queue, _writer) = sync_channel(CLIENT_QUEUE + AUDIO_QUEUE);
+        tx.shared.clients.lock().unwrap().push(Client {
+            tx: queue,
+            state,
+            stream,
+        });
+        let blob = Arc::new(vec![0u8; 16]);
+        let send = |kind, n| -> SendOutcome {
+            (0..n).fold(SendOutcome::default(), |all, _| {
+                let one = tx.broadcast(blob.clone(), kind);
+                SendOutcome {
+                    delivered: all.delivered + one.delivered,
+                    dropped: all.dropped + one.dropped,
+                }
+            })
+        };
+        // Three blocks of 10 ms with each picture at 30 fps.
+        let (mut pictures, mut sound) = (SendOutcome::default(), SendOutcome::default());
+        for _ in 0..CLIENT_QUEUE {
+            let s = send(FrameKind::Audio, 3);
+            let p = send(FrameKind::Video, 1);
+            sound = SendOutcome {
+                delivered: sound.delivered + s.delivered,
+                dropped: sound.dropped + s.dropped,
+            };
+            pictures = SendOutcome {
+                delivered: pictures.delivered + p.delivered,
+                dropped: pictures.dropped + p.dropped,
+            };
+        }
+        assert_eq!((pictures.delivered, pictures.dropped), (CLIENT_QUEUE, 0));
+        assert_eq!((sound.delivered, sound.dropped), (3 * CLIENT_QUEUE, 0));
+        // Beyond the pictures' share a picture is dropped; sound still has room.
+        assert_eq!(send(FrameKind::Video, 1).dropped, 1);
+        let rest = AUDIO_QUEUE - 3 * CLIENT_QUEUE;
+        assert_eq!(send(FrameKind::Audio, rest).delivered, rest);
+        assert_eq!(send(FrameKind::Audio, 1).dropped, 1);
+    }
 
     /// Warming the encoder up leaves no trace in the pictures.
     #[test]
