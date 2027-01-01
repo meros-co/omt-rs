@@ -125,12 +125,15 @@ mod imp {
                 .as_mut()
                 .ok_or_else(|| gst::loggable_error!(CAT, "not started"))?;
             let fps = info.fps();
-            let color_space = match (info.format(), info.colorimetry().matrix()) {
-                (VideoFormat::Uyvy, VideoColorMatrix::Bt601) => VmxColorSpace::Bt601,
-                (VideoFormat::Uyvy, VideoColorMatrix::Bt709) => VmxColorSpace::Bt709,
-                (VideoFormat::Uyvy, _) => VmxColorSpace::Undefined,
+            let color_space = if info.is_yuv() {
+                match info.colorimetry().matrix() {
+                    VideoColorMatrix::Bt601 => VmxColorSpace::Bt601,
+                    VideoColorMatrix::Bt709 => VmxColorSpace::Bt709,
+                    _ => VmxColorSpace::Undefined,
+                }
+            } else {
                 // The codec converts RGB itself.
-                _ => VmxColorSpace::Bt709,
+                VmxColorSpace::Bt709
             };
             let mut sender = state.shared.sender.lock().unwrap();
             sender.set_video_format(
@@ -148,29 +151,53 @@ mod imp {
             let mut guard = self.state.lock().unwrap();
             let state = guard.as_mut().ok_or(gst::FlowError::Flushing)?;
             let info = state.info.as_ref().ok_or(gst::FlowError::NotNegotiated)?;
-            let format = match info.format() {
-                VideoFormat::Uyvy => PixelFormat::Uyvy,
-                VideoFormat::Bgra => PixelFormat::BgraWithAlpha,
-                _ => PixelFormat::Bgra,
-            };
             let frame = gst_video::VideoFrameRef::from_buffer_ref_readable(buffer.as_ref(), info)
                 .map_err(|_| gst::FlowError::Error)?;
-            let stride = frame.plane_stride()[0];
-            let data = frame.plane_data(0).map_err(|_| gst::FlowError::Error)?;
-            // VMX's API takes a mutable buffer; the frame is read-only.
-            state.scratch.clear();
-            state.scratch.extend_from_slice(data);
+            let stride = frame.plane_stride();
+            let plane = |n: u32| frame.plane_data(n).map_err(|_| gst::FlowError::Error);
             let ts = running_ticks(&*self.obj(), buffer);
-            let outcome = state
-                .shared
-                .sender
-                .lock()
-                .unwrap()
-                .send_video(format, &mut state.scratch, stride, ts)
-                .map_err(|e| {
-                    gst::element_imp_error!(self, gst::StreamError::Encode, ["{}", e]);
-                    gst::FlowError::Error
-                })?;
+            let mut sender = state.shared.sender.lock().unwrap();
+            let sent = match info.format() {
+                // The codec reads 4:2:0 planes in place.
+                VideoFormat::Nv12 => {
+                    sender.send_nv12(plane(0)?, stride[0], plane(1)?, stride[1], ts)
+                }
+                VideoFormat::I420 => sender.send_yuv420(
+                    plane(0)?,
+                    stride[0],
+                    plane(1)?,
+                    stride[1],
+                    plane(2)?,
+                    stride[2],
+                    ts,
+                ),
+                // V before U.
+                VideoFormat::Yv12 => sender.send_yuv420(
+                    plane(0)?,
+                    stride[0],
+                    plane(2)?,
+                    stride[2],
+                    plane(1)?,
+                    stride[1],
+                    ts,
+                ),
+                packed => {
+                    let format = match packed {
+                        VideoFormat::Uyvy => PixelFormat::Uyvy,
+                        VideoFormat::Bgra => PixelFormat::BgraWithAlpha,
+                        _ => PixelFormat::Bgra,
+                    };
+                    // VMX's API takes a mutable buffer; the frame is read-only.
+                    state.scratch.clear();
+                    state.scratch.extend_from_slice(plane(0)?);
+                    sender.send_video(format, &mut state.scratch, stride[0], ts)
+                }
+            };
+            drop(sender);
+            let outcome = sent.map_err(|e| {
+                gst::element_imp_error!(self, gst::StreamError::Encode, ["{}", e]);
+                gst::FlowError::Error
+            })?;
             if outcome.dropped > 0 {
                 gst::debug!(
                     CAT,
@@ -194,6 +221,9 @@ pub(crate) fn caps() -> gst::Caps {
             gst_video::VideoFormat::Uyvy,
             gst_video::VideoFormat::Bgra,
             gst_video::VideoFormat::Bgrx,
+            gst_video::VideoFormat::Nv12,
+            gst_video::VideoFormat::I420,
+            gst_video::VideoFormat::Yv12,
         ])
         .build()
 }
