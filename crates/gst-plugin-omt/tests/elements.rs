@@ -235,6 +235,39 @@ fn the_color_space_is_carried_below_hd() {
     }
 }
 
+/// `address` binds the sender there; one that isn't an IPv4 address fails the
+/// start instead of listening everywhere.
+#[test]
+fn the_address_binds_the_sender() {
+    init();
+    let bad = pipeline(
+        "videotestsrc is-live=true ! video/x-raw,format=UYVY,width=320,height=180 ! \
+         omtvideosink omt-name=gst-bad-address address=not-an-address advertise=false",
+    );
+    assert!(bad.set_state(gst::State::Playing).is_err(), "started with a bad address");
+    bad.set_state(gst::State::Null).unwrap();
+    let port = 9807;
+    let sender = pipeline(&format!(
+        "videotestsrc is-live=true ! video/x-raw,format=UYVY,width=320,height=180,framerate=25/1 ! \
+         omtvideosink omt-name=gst-address address=127.0.0.1 port={port} advertise=false"
+    ));
+    sender.set_state(gst::State::Playing).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    let receiver = pipeline(&format!(
+        "omtvideosrc source=127.0.0.1:{port} ! appsink name=v sync=false"
+    ));
+    receiver.set_state(gst::State::Playing).unwrap();
+    let v = receiver
+        .by_name("v")
+        .unwrap()
+        .downcast::<gst_app::AppSink>()
+        .unwrap();
+    pull(&v, "video");
+    check_errors(&receiver);
+    receiver.set_state(gst::State::Null).unwrap();
+    sender.set_state(gst::State::Null).unwrap();
+}
+
 #[test]
 fn a_missing_source_errors_instead_of_hanging() {
     init();

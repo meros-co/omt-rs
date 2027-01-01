@@ -117,3 +117,45 @@ fn a_source_that_restarts_is_found_by_a_search_that_heard_its_goodbye() {
     let lists = lists.lock().unwrap();
     assert!(lists.last().is_some_and(|l| l.iter().any(|n| n == label)), "watched {lists:?}");
 }
+
+/// An IPv4 address of this machine other than loopback: the one the OS would
+/// send from (no packet goes out for a UDP connect).
+fn own_address() -> Option<Ipv4Addr> {
+    let socket = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+    socket.connect((Ipv4Addr::new(192, 0, 2, 1), 9)).ok()?;
+    match socket.local_addr().ok()?.ip() {
+        std::net::IpAddr::V4(ip) if !ip.is_loopback() && !ip.is_unspecified() => Some(ip),
+        _ => None,
+    }
+}
+
+/// A sender bound to an address is advertised at that address alone, not at
+/// the machine's other ones, where nothing would answer a receiver.
+#[test]
+fn a_sender_bound_to_an_address_is_advertised_at_it_alone() {
+    network::allowed();
+    let Some(ip) = own_address() else {
+        eprintln!("not run: this machine has no address but loopback");
+        return;
+    };
+    omt::discovery::set_machine_name(MACHINE);
+    let mut config = SenderConfig::new("Bound", 640, 360, (30, 1));
+    config.port = 0;
+    config.bind = Some(ip);
+    let tx = Sender::new(config).unwrap();
+    let daemon = mdns_sd::ServiceDaemon::new().unwrap();
+    let events = daemon.browse("_omt._tcp.local.").unwrap();
+    let name = omt::discovery::full_source_name("Bound");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut addresses = None;
+    while addresses.is_none() && Instant::now() < deadline {
+        if let Ok(mdns_sd::ServiceEvent::ServiceResolved(info)) = events.recv_timeout(Duration::from_millis(500)) {
+            if info.get_fullname().starts_with(&name) && info.get_port() == tx.port() {
+                addresses = Some(info.get_addresses().iter().map(|a| a.to_ip_addr()).collect::<Vec<_>>());
+            }
+        }
+    }
+    let _ = daemon.shutdown();
+    let addresses = addresses.unwrap_or_else(|| panic!("{name} was not resolved"));
+    assert_eq!(addresses, vec![std::net::IpAddr::V4(ip)], "advertised at");
+}

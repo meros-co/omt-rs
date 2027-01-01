@@ -263,9 +263,10 @@ impl Sender {
         let port = listener.local_addr().map(|a| a.port()).unwrap_or(want);
         listener.set_nonblocking(true)?;
         // A sender on loopback can't be reached from elsewhere, and mDNS
-        // would open its sockets on every interface: it isn't advertised.
+        // would open its sockets on every interface: it isn't advertised. One
+        // bound to an address is advertised at that address alone.
         let advertiser = if config.advertise && !bind.is_loopback() {
-            Advertiser::new(&config.name, port)
+            Advertiser::on(&config.name, port, (!bind.is_unspecified()).then_some(bind))
         } else {
             None
         };

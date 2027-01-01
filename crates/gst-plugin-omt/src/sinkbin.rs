@@ -103,6 +103,7 @@ mod imp {
             let child = gst::ElementFactory::make(factory)
                 .property("omt-name", &s.omt_name)
                 .property("port", s.port)
+                .property("address", &s.address)
                 .property("quality", s.quality)
                 .property("advertise", s.advertise)
                 .property("product-name", &s.info.product_name)

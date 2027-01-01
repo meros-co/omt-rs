@@ -4,7 +4,7 @@
 //! service and receivers browse for it by name, then resolve to host:port.
 
 use std::collections::{BTreeSet, VecDeque};
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -106,8 +106,13 @@ fn name_of(full: &str) -> String {
 
 /// An mDNS daemon on the chosen interface (see [`crate::net`]).
 fn mdns() -> Result<ServiceDaemon, String> {
+    mdns_on(crate::net::preferred_interface())
+}
+
+/// An mDNS daemon on `ip` alone, or on every interface for `None`.
+fn mdns_on(ip: Option<Ipv4Addr>) -> Result<ServiceDaemon, String> {
     let daemon = ServiceDaemon::new().map_err(|e| format!("mDNS: {e}"))?;
-    crate::net::restrict_mdns(&daemon);
+    crate::net::restrict_mdns_to(&daemon, ip);
     Ok(daemon)
 }
 
@@ -359,7 +364,16 @@ impl Advertiser {
     /// Publishing the bare `name` makes the source invisible to every libomt
     /// receiver, which is to say to every other OMT application.
     pub fn new(name: &str, port: u16) -> Option<Self> {
-        let daemon = mdns().ok()?;
+        Self::on(name, port, None)
+    }
+
+    /// Advertises `name` on `port` at `address` alone, the one a sender
+    /// listens on, or like [`Self::new`] for `None` (the chosen interface of
+    /// [`crate::net`], else every one). A receiver handed another address
+    /// would find nothing listening there.
+    pub fn on(name: &str, port: u16, address: Option<Ipv4Addr>) -> Option<Self> {
+        let ip = address.or_else(crate::net::preferred_interface);
+        let daemon = mdns_on(ip).ok()?;
         // A synthetic, unique host name; the actual A records are filled in by
         // enable_addr_auto() from the live interfaces.
         let prefix = HOST_PREFIX
@@ -368,9 +382,9 @@ impl Advertiser {
             .clone()
             .unwrap_or_else(|| "omt".into());
         let host = format!("{prefix}-{port}.local.");
-        // With an interface chosen, advertise that address alone; otherwise
-        // let mdns-sd fill in every live interface.
-        let info = match crate::net::preferred_interface() {
+        // With an address chosen, advertise it alone; otherwise let mdns-sd
+        // fill in every live interface.
+        let info = match ip {
             Some(ip) => ServiceInfo::new(
                 SERVICE_TYPE,
                 &full_source_name(name),
