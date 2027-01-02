@@ -367,6 +367,44 @@ fn a_stalled_receiver_never_blocks_the_sender() {
     }
 }
 
+/// A receiver on a slow line takes what is sent in blocks, with nothing for
+/// seconds in between. It loses pictures, but not its connection.
+#[test]
+fn a_slow_receiver_stays_connected() {
+    use std::io::{Read, Write};
+    let mut tx = sender("loopback-slow");
+    let mut socket = std::net::TcpStream::connect(("127.0.0.1", tx.port())).unwrap();
+    socket
+        .write_all(&omt::receive::metadata_frame(
+            omt::protocol::commands::SUBSCRIBE_VIDEO,
+        ))
+        .unwrap();
+    // Noise compresses badly, so the buffers fill quickly.
+    let noise: Vec<u8> = (0..(W * H * 4) as u32)
+        .map(|v| (v.wrapping_mul(2654435761) >> 24) as u8)
+        .collect();
+    let mut send = || {
+        tx.send_video(PixelFormat::Bgra, &mut noise.clone(), W * 4, 0)
+            .unwrap()
+    };
+    let mut buf = vec![0; 1 << 20];
+    for _ in 0..2 {
+        while send().dropped == 0 {}
+        std::thread::sleep(Duration::from_secs(4));
+        for _ in 0..4 {
+            assert!(socket.read(&mut buf).unwrap() > 0);
+        }
+    }
+    socket
+        .set_read_timeout(Some(Duration::from_millis(200)))
+        .unwrap();
+    while let Ok(n) = socket.read(&mut buf) {
+        assert!(n > 0, "disconnected");
+    }
+    let sent = send();
+    assert_eq!(sent.delivered, 1, "no longer a receiver: {sent:?}");
+}
+
 #[test]
 fn dropping_the_sender_disconnects_receivers() {
     let mut tx = sender("loopback-bye");

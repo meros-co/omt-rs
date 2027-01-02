@@ -32,9 +32,17 @@ pub const DEFAULT_PORT: u16 = 6960;
 /// Frames queued per receiver before newer ones are dropped for it.
 const CLIENT_QUEUE: usize = 4;
 
-/// How long a write to a stalled receiver may block its writer thread before
-/// the receiver is dropped.
-const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long a receiver may take nothing before it is dropped as gone. Meanwhile
+/// pictures are dropped for it.
+///
+/// One that reads all the time, but slowly, is silent for long, too: its system
+/// tells of the room it has again only in blocks. Linux and macOS were seen to
+/// wait for up to 326 KB, which are 10.4 s at 250 kbit/s.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// What is written at once: Windows counts the timeout for all of it, however
+/// steadily the receiver takes it.
+const AT_ONCE: usize = 64 << 10;
 
 /// Uncompressed pixel layouts the sender can encode.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -656,7 +664,7 @@ fn start_client(stream: TcpStream, shared: &Arc<Shared>) -> Option<Client> {
         .name("omt-client-tx".into())
         .spawn(move || {
             let mut write = |buf: &[u8]| -> bool {
-                if wr.write_all(buf).is_err() {
+                if buf.chunks(AT_ONCE).any(|part| wr.write_all(part).is_err()) {
                     return false;
                 }
                 wr_shared
