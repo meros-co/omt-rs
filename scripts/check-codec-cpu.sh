@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Fails when the codec's code for x86-64 processors without AVX2 has an
-# instruction those don't know. They would crash on most of them, and run
-# lzcnt as another instruction with another result.
+# instruction beyond SSE4.1, which some of those don't know: AVX, for one. They
+# would crash on most of them, and run lzcnt as another instruction with
+# another result.
 #
 #     bash scripts/check-codec-cpu.sh
 #
@@ -22,11 +23,11 @@ for profile in debug release; do
     # The library is there and has the codec's functions in it.
     grep -q "VMX_DecodePlaneInternal" <<<"$code"
     found="$(awk -F'\t' 'NF > 1 { split($2, w, " "); print w[1] }' <<<"$code" | sort | uniq -c |
-        grep -E ' (lzcnt|tzcnt|andn|bextr|bls(i|r|msk)|bzhi|pdep|pext|rorx|sarx|shlx|shrx|mulx|vfn?m(add|sub)[0-9a-z]*|v(broadcasti|inserti|extracti|perm(d|q|ps|pd)|psllv|psrlv|psrav|pgather|pblendd)[0-9a-z]*)[lqwb]?$' || true)"
+        grep -E ' (lzcnt|tzcnt|popcnt|andn|bextr|bls(i|r|msk)|bzhi|pdep|pext|rorx|sarx|shlx|shrx|mulx|crc32|pcmpgtq|pcmp[ei]str[im]|v[a-z0-9]+)[lqwb]?$' || true)"
     if [ -n "$found" ]; then
         echo "The code for processors without AVX2 needs them ($profile):" >&2
         echo "$found" >&2
         exit 1
     fi
 done
-echo "The code for processors without AVX2 has no instruction beyond AVX."
+echo "The code for processors without AVX2 has no instruction beyond SSE4.1."

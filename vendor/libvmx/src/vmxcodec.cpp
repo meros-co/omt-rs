@@ -242,8 +242,16 @@ VMX_API VMX_INSTANCE* VMX_Create(VMX_SIZE dimensions, VMX_PROFILE profile, VMX_C
 			instance->avx2 = 0;
 		}
 	#else
+		//LOCAL PATCH (see VENDORED.md): leaf 7 is there only if leaf 0 says so, and AVX2 runs
+		//only where the processor has AVX and the system saves its registers.
 		int cpu_info7[4] = { 0 };
-		__cpuidex(cpu_info7, 7, 0);
+		int cpu_info[4] = { 0 };
+		__cpuid(cpu_info, 0);
+		int leaves = cpu_info[0];
+		__cpuid(cpu_info, 1);
+		int avx = (1 << 27) | (1 << 28); //OSXSAVE, AVX
+		if (leaves >= 7 && (cpu_info[2] & avx) == avx && (_xgetbv(0) & 6) == 6)
+			__cpuidex(cpu_info7, 7, 0);
 
 		//avx2
 		if ((cpu_info7[1] & (1 << 5)) != 0)

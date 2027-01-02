@@ -49,13 +49,11 @@ fn main() {
         }
     } else {
         core.file(src.join("vmxcodec_x86.cpp"));
-        if msvc {
-            // Upstream's baseline: every x64 CPU since Sandy Bridge has AVX.
-            core.flag("/arch:AVX");
-        } else {
-            // Nothing beyond AVX: a processor without AVX2 has none of the
-            // LZCNT and BMI instructions (scripts/check-codec-cpu.sh).
-            core.flag("-mavx");
+        // Nothing beyond SSE4.1, which the sources ask for themselves: this runs
+        // on processors without AVX2, and some of those have no AVX either
+        // (scripts/check-codec-cpu.sh). MSVC needs no flag for it.
+        if !msvc {
+            core.flag("-msse4.1");
             core.flag("-include").flag(cpu_h.to_str().expect("UTF-8 path"));
         }
     }

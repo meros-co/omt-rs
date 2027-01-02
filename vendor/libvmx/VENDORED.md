@@ -12,7 +12,7 @@ by `crates/omt-rs/build.rs` via the `cc` crate; FFI wrapper at
 
 ## Local patches
 
-Ten, kept as small as possible so an upstream refresh is easy to re-apply:
+Eleven, kept as small as possible so an upstream refresh is easy to re-apply:
 
 - `src/thread_tasks.h` — both condition-variable waits gained predicates.
   `TaskLoop` read `running` outside the lock and then waited, so a
@@ -57,17 +57,23 @@ Ten, kept as small as possible so an upstream refresh is easy to re-apply:
   and blue third with the color factors in that order. Swapping the bytes beforehand took longer
   than encoding at 2160p.
 
+- `src/vmxcodec.cpp`, `VMX_Create` — MSVC's build took AVX2 from CPUID's leaf 7
+  alone. Some processors without that leaf answer with another one's bits, and
+  a system that doesn't save AVX registers can't run it. It checks both now, as
+  `vmx_cpu.h` does for the other compilers.
+
 ## Compiler flags on x86-64
 
 They are part of the `vmxcodec_x86.cpp` patch. `vmxcodec.cpp` and `vmxcodec_x86.cpp` run on
-processors without AVX2, so they get AVX and nothing more (`-mavx`,
-`/arch:AVX`). Upstream's scripts give all files `-mavx2 -mlzcnt -mbmi`, and the
+processors without AVX2, so they get SSE4.1 and nothing more (`-msse4.1`; MSVC
+needs no flag for it). Upstream's scripts for Windows give them `/arch:AVX`,
+and the codec then crashes on a processor without AVX. Upstream's scripts give all files `-mavx2 -mlzcnt -mbmi`, and the
 compiler then puts instructions like `andn` and `bextr` into them, which crash
 there. Only `vmxcodec_avx2.cpp` gets those flags (`/arch:AVX2`).
 `scripts/check-codec-cpu.sh` looks for such instructions in the built library.
 
-A processor without AVX isn't supported: nothing checks for it, and the codec
-crashes on it.
+On a processor without SSE4.1 the codec can't run. `VmxInstance::new` checks for
+it, and the error says so.
 
 ## Tests
 

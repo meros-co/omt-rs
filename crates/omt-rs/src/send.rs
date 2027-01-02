@@ -305,7 +305,7 @@ impl Sender {
             return Err(Error::Codec(format!("invalid video size {w}x{h}")));
         }
         VmxInstance::new(w, h, config.profile, config.color_space)
-            .ok_or_else(|| Error::Codec("VMX_Create failed".into()))
+            .ok_or_else(|| crate::vmx::refused(w, h))
     }
 
     /// Changes the video size and rate, for senders whose format is learned

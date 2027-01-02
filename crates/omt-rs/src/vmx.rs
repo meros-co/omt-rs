@@ -99,6 +99,29 @@ unsafe extern "C" {
     fn VMX_SetThreads(instance: *mut c_void, num_threads: c_int);
 }
 
+/// Whether the codec runs on this processor: on x86-64 it needs SSE4.1, which
+/// all since about 2008 have.
+fn is_supported() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    return std::arch::is_x86_feature_detected!("ssse3")
+        && std::arch::is_x86_feature_detected!("sse4.1");
+    #[cfg(not(target_arch = "x86_64"))]
+    true
+}
+
+/// Why [`VmxInstance::new`] gave none for a picture of this size.
+pub(crate) fn refused(width: i32, height: i32) -> crate::Error {
+    refusal(is_supported(), width, height)
+}
+
+fn refusal(supported: bool, width: i32, height: i32) -> crate::Error {
+    crate::Error::Codec(if supported {
+        format!("the VMX codec takes no picture of {width}x{height}")
+    } else {
+        "this processor is too old for OMT video, which needs SSE4.1".into()
+    })
+}
+
 /// Safe wrapper owning a VMX codec instance.
 pub struct VmxInstance {
     ptr: *mut c_void,
@@ -108,12 +131,17 @@ pub struct VmxInstance {
 unsafe impl Send for VmxInstance {}
 
 impl VmxInstance {
+    /// `None` for a size the codec doesn't take, and on an x86-64 processor
+    /// without SSE4.1, where it can't run.
     pub fn new(
         width: i32,
         height: i32,
         profile: VmxProfile,
         color_space: VmxColorSpace,
     ) -> Option<Self> {
+        if !is_supported() {
+            return None;
+        }
         let ptr = unsafe {
             VMX_Create(
                 VmxSize { width, height },
@@ -303,7 +331,7 @@ impl VmxDecoder {
         if !matches!(&self.instance, Some((_, w, h)) if *w == width && *h == height) {
             let inst =
                 VmxInstance::new(width, height, VmxProfile::Default, self.color_space)
-                    .ok_or_else(|| crate::Error::Codec("VMX_Create failed".into()))?;
+                    .ok_or_else(|| refused(width, height))?;
             self.instance = Some((inst, width, height));
         }
         let (inst, _, _) = self.instance.as_mut().unwrap();
@@ -1174,6 +1202,14 @@ mod tests {
             [0x0D78_2598_68F9_CF44, 0x6403_1B84_8E98_34F0],
             "{hashes:#x?}"
         );
+    }
+
+    /// An application can show why there is no picture.
+    #[test]
+    fn a_processor_that_is_too_old_is_named_as_the_reason() {
+        let text = |supported| refusal(supported, 8, 8).to_string();
+        assert!(text(false).contains("processor is too old"), "{}", text(false));
+        assert!(text(true).contains("8x8"), "{}", text(true));
     }
 
     #[test]
