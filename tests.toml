@@ -1,0 +1,35 @@
+# What the tests need of the machine, for a runner that runs them side by side.
+# A test program that isn't named here takes one core. The last entry that fits
+# a test counts.
+
+# The codec's tests only compute, and take every core: before the others.
+[[test]]
+name = "omt-rs/lib"
+compute = true
+network = true
+cores = 8
+secs = 50
+
+# It plays in real time, and judges when each picture comes.
+[[test]]
+name = "omt-rs/real_streams"
+alone = true
+
+# They look for each other by the machine's name, one setting of a process.
+[[test]]
+name = "omt-rs/discovery"
+each = true
+network = true
+group = "discovery"
+[[test]]
+name = "omt-rs/long_name"
+each = true
+network = true
+group = "discovery"
+# One pair of a library and its reference at a time.
+[[test]]
+name = "omt-rs/interop"
+each = true
+network = true
+cores = 2
+group = "discovery"
